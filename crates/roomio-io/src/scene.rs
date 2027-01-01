@@ -6,7 +6,7 @@ use roomio_core::solid::{self, Mesh, Role};
 use roomio_core::{Id, Item, Layout, Material, Project, Sun};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Shell(Role),
     Item,

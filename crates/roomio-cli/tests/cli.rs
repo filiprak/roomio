@@ -191,10 +191,14 @@ fn renders_a_picture() {
         assert!(darker.count() > 100, "there are lines along the edges");
 
         let realistic = ["render", "@", out, "--size", "320x200", "--realistic", "--samples", "4"];
-        home.ok(&[&realistic, view].concat());
+        home.ok(&[&realistic[..], view].concat());
         let traced = image::open(out).unwrap().into_rgb8();
         assert_eq!(traced.dimensions(), (320, 200));
         assert!(traced != image, "light is followed");
+
+        home.ok(&[&realistic[..], &["--baked"], view].concat());
+        let baked = image::open(out).unwrap().into_rgb8();
+        assert!(baked != image && baked != traced, "light is kept on the surfaces");
     }
 }
 

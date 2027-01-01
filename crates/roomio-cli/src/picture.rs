@@ -26,6 +26,7 @@ pub fn render(action: Action) -> Result<Output> {
         exposure,
         outlines,
         realistic,
+        baked,
         samples,
         floor,
     } = action
@@ -90,7 +91,13 @@ pub fn render(action: Action) -> Result<Output> {
     let gpu = Gpu::new()?;
     let device = gpu.name.clone();
     let start = Instant::now();
-    let frame = if realistic {
+    let frame = if baked {
+        let (scene, mut tracer) = (Arc::new(scene), Tracer::on(gpu.clone()));
+        tracer.bake(&scene, options.roof, samples, Duration::MAX)?;
+        let mut renderer = Renderer::on(gpu)?;
+        renderer.set_light(tracer.lightmap().context("there is no light")?);
+        renderer.render(&scene, &camera, &Options { lit: true, ..options })?
+    } else if realistic {
         let mut tracer = Tracer::on(gpu);
         tracer.refine(&Arc::new(scene), &camera, &options, samples, Duration::MAX)?;
         tracer.picture()?

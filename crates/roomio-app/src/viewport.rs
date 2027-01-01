@@ -224,7 +224,6 @@ impl Workspace {
         let job = Job {
             project: project.clone(),
             file: self.editor.store.path().to_path_buf(),
-            realistic: self.settings.realistic,
             floor: floor_id,
             camera,
             options: Options {
@@ -236,6 +235,7 @@ impl Workspace {
                 highlight: self.editor.selection,
                 exposure: 0.0,
                 outlines: if self.settings.outlines { OUTLINE * scale } else { 0.0 },
+                lit: self.settings.realistic,
             },
         };
         if self.viewport.asked.as_ref() != Some(&job)

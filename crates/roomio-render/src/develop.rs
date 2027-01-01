@@ -14,8 +14,6 @@ pub(crate) struct Exposure {
     pub stops: f32,
     /// Adapt to how bright the picture is, like an eye.
     pub adapt: bool,
-    /// The fourth channel says how much a pixel glows because it is selected.
-    pub glow: bool,
 }
 
 impl Develop {
@@ -103,8 +101,7 @@ impl Develop {
         output: &wgpu::TextureView,
         e: Exposure,
     ) {
-        let flag = |on: bool| on as u32 as f32;
-        let settings = Vec4::new(2f32.powf(e.stops), flag(e.adapt), flag(e.glow), 0.0);
+        let settings = Vec4::new(2f32.powf(e.stops), e.adapt as u32 as f32, 0.0, 0.0);
         queue.write_buffer(&self.settings, 0, bytemuck::bytes_of(&settings));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("develop"),

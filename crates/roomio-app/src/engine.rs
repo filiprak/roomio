@@ -17,6 +17,8 @@ const PAUSE: Duration = Duration::from_millis(200);
 const TURN: Duration = Duration::from_millis(80);
 /// Light paths per pixel after which a picture is finished.
 const ENOUGH: u32 = 512;
+/// The same for each spot on the surfaces.
+const BAKED: u32 = 64;
 
 /// Everything that decides what a picture looks like.
 #[derive(Clone)]
@@ -27,8 +29,6 @@ pub struct Job {
     pub floor: Id,
     pub camera: Camera,
     pub options: Options,
-    /// Improve the picture with realistic light for as long as it is wanted.
-    pub realistic: bool,
 }
 
 impl PartialEq for Job {
@@ -36,7 +36,6 @@ impl PartialEq for Job {
         Arc::ptr_eq(&self.project, &o.project)
             && (self.floor, self.camera) == (o.floor, o.camera)
             && self.options == o.options
-            && self.realistic == o.realistic
     }
 }
 
@@ -108,8 +107,14 @@ impl Engine {
                         Task::Idle => {
                             let Some(now) = light.take() else { continue };
                             let tracer = tracer.get_or_insert_with(|| Tracer::on(gpu.clone()));
-                            let (picture, rest) = now.follow(tracer);
-                            light = rest;
+                            let scene = now.scene.clone();
+                            let picture = match now.follow(tracer, &mut renderer) {
+                                Ok((frame, rest)) => {
+                                    light = rest;
+                                    frame.map(|frame| Ok(Picture::View { frame, scene }))
+                                }
+                                Err(e) => Some(Err(format!("No realistic light: {e:#}"))),
+                            };
                             if picture.is_some_and(|p| send.send_blocking(p).is_err()) {
                                 return;
                             }
@@ -140,10 +145,11 @@ impl Engine {
                             scene
                         }
                     };
-                    light = job.realistic.then(|| Light {
+                    light = job.options.lit.then(|| Light {
                         scene: scene.clone(),
                         camera: job.camera,
                         options: job.options.clone(),
+                        started: false,
                         shown: 0,
                     });
                     let picture = renderer
@@ -177,38 +183,53 @@ enum Task {
     Idle,
 }
 
-/// A view whose light is still being followed.
+/// A view whose light is still being worked on: first on the surfaces, so that
+/// one can walk around in it, then for exactly this view.
 struct Light {
     scene: Arc<Scene>,
     camera: Camera,
     options: Options,
+    started: bool,
     /// Light paths per pixel in the last picture that was sent.
     shown: u32,
 }
 
 impl Light {
     fn pause(&self) -> Duration {
-        if self.shown == 0 { PAUSE } else { Duration::ZERO }
+        if self.started { Duration::ZERO } else { PAUSE }
     }
 
     /// Works for a moment. Returns a picture if it got clearly better, and what
     /// is left to do.
-    fn follow(mut self, tracer: &mut Tracer) -> (Option<Result<Picture, String>>, Option<Self>) {
-        let samples = match tracer.refine(&self.scene, &self.camera, &self.options, ENOUGH, TURN) {
-            Ok(samples) => samples,
-            Err(e) => return (Some(Err(format!("No realistic light: {e:#}"))), None),
-        };
-        // The first few are too noisy to look at.
-        let wanted = (self.shown + self.shown / 2).clamp(4, ENOUGH);
-        if samples < wanted {
-            return (None, Some(self));
+    fn follow(
+        mut self,
+        tracer: &mut Tracer,
+        renderer: &mut Renderer,
+    ) -> anyhow::Result<(Option<Frame>, Option<Self>)> {
+        self.started = true;
+        let (scene, o) = (&self.scene, &self.options);
+        let light = renderer.light(o.roof);
+        let baked = light.filter(|l| l.is_of(scene, o.roof)).map_or(0, |l| l.samples);
+        if baked < BAKED {
+            let samples = tracer.bake(scene, o.roof, BAKED, TURN)?;
+            // Old light is better than none, and than very noisy new light.
+            let wanted = if light.is_none() { 4 } else { 16 }.max(baked * 2);
+            if samples < wanted.min(BAKED) {
+                return Ok((None, Some(self)));
+            }
+            if let Some(light) = tracer.lightmap() {
+                renderer.set_light(light);
+            }
+            let frame = renderer.render(scene, &self.camera, o)?;
+            return Ok((Some(frame), Some(self)));
+        }
+        let samples = tracer.refine(scene, &self.camera, o, ENOUGH, TURN)?;
+        // The first few are noisier than what is there already.
+        if samples < (self.shown + self.shown / 2).clamp(16, ENOUGH) {
+            return Ok((None, Some(self)));
         }
         self.shown = samples;
-        let picture = tracer
-            .picture()
-            .map(|frame| Picture::View { frame, scene: self.scene.clone() })
-            .map_err(|e| format!("3D stopped working: {e:#}"));
-        (Some(picture), (samples < ENOUGH).then_some(self))
+        Ok((Some(tracer.picture()?), (samples < ENOUGH).then_some(self)))
     }
 }
 

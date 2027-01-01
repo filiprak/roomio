@@ -35,8 +35,9 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 - GPUI can't embed GPU textures on Linux, so 3D frames are read back and painted
   as images. Keep rendering off the UI thread.
 
-- `Renderer` draws every frame while things move; `Tracer` follows light and refines a still
-  view. Anything visible has to be added to both. The tracer uses its own ray tree in compute
+- `Renderer` draws every frame while things move. `Tracer` follows light: `bake` lights the
+  surfaces for the renderer (a lightmap, without direct sun), `refine` perfects a still view.
+  Anything visible has to be added to both. The tracer uses its own ray tree in compute
   shaders, as many computers (and wgpu) have no dependable ray tracing hardware support.
 
 ## Commands

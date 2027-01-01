@@ -13,7 +13,7 @@ struct Globals {
     // Light arriving from above and below where the sun does not reach
     above: vec4f,
     below: vec4f,
-    // Picture size, line width, all in pixels
+    // Picture size and line width in pixels; w: 1 if there is a lightmap
     lines: vec4f,
 }
 
@@ -30,6 +30,9 @@ struct Instance {
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
+// Light that arrives at each spot, except straight from the sun
+@group(1) @binding(2) var lightmap: texture_2d<f32>;
+@group(1) @binding(3) var light_sampler: sampler;
 @group(2) @binding(0) var picture: texture_2d<f32>;
 @group(2) @binding(1) var picture_sampler: sampler;
 
@@ -39,6 +42,8 @@ struct Vertex {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
+    // Place in the lightmap, negative if it has none
+    @location(3) spot: vec2f,
 }
 
 struct Varying {
@@ -47,6 +52,9 @@ struct Varying {
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
     @location(3) @interpolate(flat) instance: u32,
+    @location(4) spot: vec2f,
+    // Light to use where the lightmap has none
+    @location(5) @interpolate(flat) average: vec3f,
 }
 
 @vertex
@@ -59,7 +67,27 @@ fn vs_main(v: Vertex, @builtin(instance_index) i: u32) -> Varying {
     out.normal = (inst.normal * vec4f(v.normal, 0.0)).xyz;
     out.uv = v.uv * inst.params.z;
     out.instance = i;
+    out.spot = v.spot;
+    if g.lines.w > 0.5 && v.spot.x < 0.0 {
+        out.average = average_light();
+    }
     return out;
+}
+
+fn average_light() -> vec3f {
+    let size = vec2f(textureDimensions(lightmap));
+    var sum = vec4f(0.0);
+    for (var i = 0; i < 256; i++) {
+        let at = (vec2f(vec2i(i % 16, i / 16)) + 0.5) / 16.0;
+        sum += textureLoad(lightmap, vec2i(at * size), 0);
+    }
+    return sum.rgb / max(sum.a, 1.0);
+}
+
+/// Light around a point, from the lightmap if there is one.
+fn baked(in: Varying) -> vec3f {
+    let here = textureSampleLevel(lightmap, light_sampler, in.spot, 0.0);
+    return select(in.average, here.rgb / max(here.a, 0.01), in.spot.x >= 0.0 && here.a > 0.01);
 }
 
 @vertex
@@ -131,16 +159,22 @@ fn shade(in: Varying, base: vec3f) -> vec3f {
 
     // Ambient: diffuse from all over, and a blurry mirror image.
     let f0 = mix(vec3f(0.04), base, metal);
-    light += ambient(n, 1.0) * base * (1.0 - metal);
+    let is_lit = g.lines.w > 0.5;
+    let around = baked(in);
+    light += select(ambient(n, 1.0), around, is_lit) * base * (1.0 - metal);
     let a = vec4f(-1.0, -0.0275, -0.572, 0.022) * rough + vec4f(1.0, 0.0425, 1.04, -0.04);
     let b = min(a.x * a.x, exp2(-9.28 * nv)) * a.x + a.y;
     let ab = vec2f(-1.04, 1.04) * b + a.zw;
-    light += ambient(reflect(-v, n), rough) * (f0 * ab.x + ab.y) * 0.6;
+    let mirrored = select(ambient(reflect(-v, n), rough) * 0.6, around, is_lit);
+    light += mirrored * (f0 * ab.x + ab.y);
 
-    light += inst.emissive.rgb;
-    // The selection glows a little, strongest at its outline.
-    let glow = vec3f(1.0, 0.56, 0.02) * (0.10 + 0.9 * pow(1.0 - nv, 2.5));
-    return light + glow * inst.params.w;
+    return light + inst.emissive.rgb;
+}
+
+/// The selection glows a little, strongest at its outline.
+fn glow(in: Varying) -> f32 {
+    let nv = max(dot(normalize(in.normal), normalize(g.eye.xyz - in.world)), 0.0);
+    return instances[in.instance].params.w * (0.1 + 0.9 * pow(1.0 - nv, 2.5));
 }
 
 @fragment
@@ -151,7 +185,7 @@ fn fs_main(in: Varying) -> @location(0) vec4f {
         discard;
     }
     let base = inst.color.rgb * texel.rgb;
-    return vec4f(shade(in, base), 1.0);
+    return vec4f(shade(in, base), glow(in));
 }
 
 @fragment
@@ -162,7 +196,13 @@ fn fs_glass(in: Varying) -> @location(0) vec4f {
     let v = normalize(g.eye.xyz - in.world);
     let mirror = fresnel(abs(dot(n, v)), vec3f(0.04)).x;
     let alpha = clamp(inst.color.a * texel.a + mirror, 0.0, 1.0);
-    return vec4f(shade(in, inst.color.rgb * texel.rgb) * inst.color.a + surroundings(reflect(-v, n), 0.1) * mirror, alpha);
+    // Smooth panes do not scatter light, and inside they mirror the room.
+    let is_lit = g.lines.w > 0.5;
+    let pane = is_lit && inst.params.x < 0.15;
+    let own = select(shade(in, inst.color.rgb * texel.rgb) * inst.color.a, vec3f(0.0), pane);
+    let outside = surroundings(reflect(-v, n), 0.1);
+    let image = select(outside, in.average, is_lit && g.backdrop.w > 0.5);
+    return vec4f(own + image * mirror, alpha);
 }
 
 struct Line {
@@ -175,7 +215,8 @@ struct Line {
 
 struct LineVarying {
     @builtin(position) clip: vec4f,
-    @location(0) @interpolate(flat) color: vec3f,
+    // w: glow of the selection
+    @location(0) @interpolate(flat) color: vec4f,
 }
 
 /// An edge of an object as a rectangle that is equally wide at any distance.
@@ -183,7 +224,7 @@ struct LineVarying {
 fn vs_line(l: Line, @builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> LineVarying {
     let inst = instances[i];
     var out: LineVarying;
-    out.color = mix(vec3f(0.015), vec3f(1.0, 0.45, 0.0), inst.params.w);
+    out.color = vec4f(vec3f(0.015 * (1.0 - inst.params.w)), inst.params.w);
 
     let world = inst.model * vec4f(l.a, 1.0);
     let to_eye = g.eye.xyz - world.xyz;
@@ -220,7 +261,7 @@ fn vs_line(l: Line, @builtin(vertex_index) v: u32, @builtin(instance_index) i: u
 
 @fragment
 fn fs_line(in: LineVarying) -> @location(0) vec4f {
-    return vec4f(in.color, 1.0);
+    return in.color;
 }
 
 struct Screen {
@@ -257,5 +298,5 @@ fn fs_backdrop(in: Screen) -> @location(0) vec4f {
             color *= 1.0 - 0.22 * (1.0 - lit) * far;
         }
     }
-    return vec4f(color, 1.0);
+    return vec4f(color, 0.0);
 }

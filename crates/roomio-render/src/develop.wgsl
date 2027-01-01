@@ -1,7 +1,8 @@
 // Turns measured light into a displayable picture.
 
+// Alpha says how much a pixel glows because it is selected.
 @group(0) @binding(0) var light: texture_2d<f32>;
-// Brightness, whether to adapt to the picture, whether alpha is a glow
+// Brightness, whether to adapt to the picture
 @group(0) @binding(1) var<uniform> settings: vec4f;
 
 struct Screen {
@@ -59,6 +60,6 @@ fn neutral(c: vec3f) -> vec3f {
 @fragment
 fn fs(in: Screen) -> @location(0) vec4f {
     let c = textureLoad(light, vec2i(in.at.xy), 0);
-    let glow = vec3f(1.0, 0.56, 0.02) * c.a * settings.z;
+    let glow = vec3f(1.0, 0.56, 0.02) * c.a;
     return vec4f(neutral(max(c.rgb * in.exposure + glow, vec3f(0.0))), 1.0);
 }

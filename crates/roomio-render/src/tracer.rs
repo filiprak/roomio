@@ -1,10 +1,11 @@
 //! The realistic renderer: follows light through the scene and gets better the
 //! longer it runs. Needs no ray tracing hardware.
 
+use crate::baker::Baker;
 use crate::bvh;
 use crate::develop::{Develop, Exposure};
 use crate::renderer::{Daylight, Options, daylight};
-use crate::{Camera, Frame, Gpu, Target};
+use crate::{Camera, Frame, Gpu, Target, unwrap};
 use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Vec2, Vec3, Vec4};
@@ -20,8 +21,8 @@ use wgpu::util::DeviceExt;
 const PIECE: Duration = Duration::from_millis(12);
 /// Rounds of smoothing, each reaching twice as far. Odd, so that the result
 /// ends up where `finish` looks for it.
-const ROUNDS: usize = 5;
-const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const ROUNDS: usize = 5;
+pub(crate) const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -87,15 +88,18 @@ struct Model {
     materials: Vec<Material>,
     texels: Vec<u32>,
     windows: Vec<Window>,
+    sorted: Vec<Vec<u32>>,
 }
 
-struct GpuModel {
-    scene: Arc<Scene>,
-    roof: bool,
+pub(crate) struct GpuModel {
+    pub scene: Arc<Scene>,
+    pub roof: bool,
+    /// For each visible object, where the tree has its triangles.
+    pub sorted: Vec<Vec<u32>>,
     /// Without selection, which changes more often than the rest.
     materials: Vec<Material>,
     material_buffer: wgpu::Buffer,
-    bind: wgpu::BindGroup,
+    pub bind: wgpu::BindGroup,
     windows: u32,
 }
 
@@ -107,7 +111,7 @@ struct Targets {
 }
 
 pub struct Tracer {
-    gpu: Gpu,
+    pub(crate) gpu: Gpu,
     trace: wgpu::ComputePipeline,
     prepare: wgpu::ComputePipeline,
     smooth: wgpu::ComputePipeline,
@@ -115,16 +119,40 @@ pub struct Tracer {
     develop: Develop,
     view: wgpu::Buffer,
     spacings: Vec<wgpu::Buffer>,
+    pub(crate) baker: Baker,
     model_layout: wgpu::BindGroupLayout,
-    sums_layout: wgpu::BindGroupLayout,
-    round_layout: wgpu::BindGroupLayout,
-    model: Option<GpuModel>,
+    pub(crate) sums_layout: wgpu::BindGroupLayout,
+    pub(crate) round_layout: wgpu::BindGroupLayout,
+    pub(crate) model: Option<GpuModel>,
     targets: Option<Targets>,
     /// What the samples so far are of.
     subject: Option<(Camera, Options)>,
     samples: u32,
-    /// Rows of the picture that take about one [`PIECE`].
-    rows: u32,
+    rows: Rows,
+}
+
+/// How many rows of a picture take about one [`PIECE`].
+pub(crate) struct Rows(u32);
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self(64)
+    }
+}
+
+/// A scene and the picture to work on, without a camera.
+fn plain_view(model: &GpuModel, size: [u32; 4]) -> View {
+    let sun = model.scene.sun_direction();
+    let Daylight { sun_color, sky, ground, .. } = daylight(sun.y);
+    View {
+        sun: sun.extend(0.0),
+        sun_color: sun_color.extend(0.0),
+        sky: sky.extend(0.0),
+        ground: ground.extend(0.0),
+        size,
+        counts: [model.windows, 0, 0, 0],
+        ..View::zeroed()
+    }
 }
 
 impl Tracer {
@@ -137,6 +165,7 @@ impl Tracer {
                 source: wgpu::ShaderSource::Wgsl(source(own).into()),
             })
         };
+        let light_shader = shader("light", include_str!("light.wgsl"));
         let trace_shader = shader("trace", include_str!("trace.wgsl"));
         let denoise_shader = shader("denoise", include_str!("denoise.wgsl"));
 
@@ -188,6 +217,12 @@ impl Tracer {
         };
         let (model, sums) = (Some(&model_layout), Some(&sums_layout));
         let all = [model, sums, Some(&round_layout)];
+        let spots_layout = layout("spots", &[read]);
+        let baker = Baker::new(
+            pipeline(&trace_shader, "bake", &[model, sums, Some(&spots_layout)]),
+            ["prepare", "smooth_out", "finish"].map(|e| pipeline(&light_shader, e, &all)),
+            spots_layout,
+        );
         let view = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
             size: size_of::<View>() as u64,
@@ -211,6 +246,7 @@ impl Tracer {
             finish: pipeline(&denoise_shader, "finish", &all),
             develop: Develop::new(d),
             view,
+            baker,
             spacings,
             model_layout,
             sums_layout,
@@ -219,7 +255,7 @@ impl Tracer {
             targets: None,
             subject: None,
             samples: 0,
-            rows: 64,
+            rows: Rows::default(),
             gpu,
         }
     }
@@ -235,14 +271,9 @@ impl Tracer {
         enough: u32,
         time: Duration,
     ) -> Result<u32> {
-        let same_model =
-            self.model.as_ref().is_some_and(|m| Arc::ptr_eq(&m.scene, scene) && m.roof == o.roof);
-        if !same_model {
-            self.model = None; // makes room for the next one
-            self.model = Some(self.upload(scene, o.roof)?);
-        }
+        self.load(scene, o.roof)?;
         let subject = (*camera, o.clone());
-        if !same_model || self.subject.as_ref() != Some(&subject) {
+        if self.subject.as_ref() != Some(&subject) {
             self.resize(o.width, o.height)?;
             self.select(o);
             self.subject = Some(subject);
@@ -259,34 +290,65 @@ impl Tracer {
         Ok(self.samples)
     }
 
+    /// Gets a scene ready. Forgets everything about the one before.
+    pub(crate) fn load(&mut self, scene: &Arc<Scene>, roof: bool) -> Result<()> {
+        let same = |m: &GpuModel| Arc::ptr_eq(&m.scene, scene) && m.roof == roof;
+        if !self.model.as_ref().is_some_and(same) {
+            (self.model, self.subject, self.baker.bake) = (None, None, None);
+            self.model = Some(self.upload(scene, roof)?);
+        }
+        Ok(())
+    }
+
     /// One more sample for every pixel.
     fn sample(&mut self) -> Result<()> {
         let targets = self.targets.as_ref().expect("made by refine");
         let model = self.model.as_ref().expect("made by refine");
-        let (width, height) = (targets.output.width, targets.output.height);
+        let size = [targets.output.width, targets.output.height];
+        let mut rows = std::mem::take(&mut self.rows);
+        let done = self.run(&mut rows, size, |pass, row| {
+            self.write_view(row, self.samples);
+            pass.set_pipeline(&self.trace);
+            pass.set_bind_group(0, &model.bind, &[]);
+            pass.set_bind_group(1, &targets.sums, &[]);
+        });
+        self.rows = rows;
+        done
+    }
+
+    /// Runs a shader for a whole picture, a few rows at a time.
+    pub(crate) fn run(
+        &self,
+        rows: &mut Rows,
+        [width, height]: [u32; 2],
+        prepare: impl Fn(&mut wgpu::ComputePass, u32),
+    ) -> Result<()> {
         let mut row = 0;
         while row < height {
-            let rows = self.rows.min(height - row);
-            self.write_view(row, self.samples);
+            let now = rows.0.min(height - row);
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&self.trace);
-                pass.set_bind_group(0, &model.bind, &[]);
-                pass.set_bind_group(1, &targets.sums, &[]);
-                pass.dispatch_workgroups(width.div_ceil(8), rows.div_ceil(8), 1);
+                prepare(&mut pass, row);
+                pass.dispatch_workgroups(width.div_ceil(8), now.div_ceil(8), 1);
             }
             let start = Instant::now();
             self.gpu.queue.submit([encoder.finish()]);
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-            row += rows;
-            if rows == self.rows {
+            row += now;
+            if now == rows.0 {
                 let fit = PIECE.as_secs_f32() / start.elapsed().as_secs_f32().max(1e-5);
-                let next = self.rows as f32 * fit.clamp(0.5, 2.0);
-                self.rows = (next as u32).next_multiple_of(8).clamp(8, 8192);
+                let next = rows.0 as f32 * fit.clamp(0.5, 2.0);
+                rows.0 = (next as u32).next_multiple_of(8).clamp(8, 8192);
             }
         }
         Ok(())
+    }
+
+    /// Tells the shaders to work on the atlas of a scene.
+    pub(crate) fn write_plain_view(&self, model: &GpuModel, size: [u32; 4]) {
+        let view = plain_view(model, size);
+        self.gpu.queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&view));
     }
 
     /// The picture as it is now, with the remaining noise smoothed out.
@@ -315,7 +377,7 @@ impl Tracer {
             pass.set_bind_group(2, &targets.rounds[0], &[]);
             pass.dispatch_workgroups(x, y, 1);
         }
-        let exposure = Exposure { stops: o.exposure, adapt: o.roof, glow: true };
+        let exposure = Exposure { stops: o.exposure, adapt: o.roof };
         let output = &targets.output.view;
         self.develop.run(&self.gpu.queue, &mut encoder, &targets.develop, output, exposure);
         targets.output.finish(&self.gpu, encoder)
@@ -330,20 +392,13 @@ impl Tracer {
         let (width, height) = (targets.output.width, targets.output.height);
         let t = (camera.fov / 2.0).tan();
         let (right, forward) = (camera.right(), camera.forward());
-        let sun = model.scene.sun_direction();
-        let Daylight { sun_color, sky, ground, .. } = daylight(sun.y);
         let view = View {
             eye: camera.eye.extend(1.0),
             right: (right * t * width as f32 / height as f32).extend(0.0),
             up: (right.cross(forward) * t).extend(0.0),
             forward: forward.extend(0.0),
-            sun: sun.extend(0.0),
-            sun_color: sun_color.extend(0.0),
-            sky: sky.extend(0.0),
-            ground: ground.extend(0.0),
             backdrop: Vec3::from(o.backdrop).extend(o.sky as u32 as f32),
-            size: [width, height, row, sample],
-            counts: [model.windows, 0, 0, 0],
+            ..plain_view(model, [width, height, row, sample])
         };
         self.gpu.queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&view));
     }
@@ -401,6 +456,7 @@ impl Tracer {
             scene: scene.clone(),
             roof,
             windows: model.windows.len() as u32,
+            sorted: model.sorted,
             materials: model.materials,
             material_buffer,
             bind,
@@ -465,7 +521,7 @@ impl Tracer {
     }
 }
 
-fn bind(
+pub(crate) fn bind(
     d: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     resources: &[wgpu::BindingResource],
@@ -477,7 +533,7 @@ fn bind(
     d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
 }
 
-fn visible(scene: &Scene, roof: bool) -> impl Iterator<Item = &Draw> {
+pub(crate) fn visible(scene: &Scene, roof: bool) -> impl Iterator<Item = &Draw> {
     scene.draws.iter().filter(move |x| roof || x.kind != Kind::Shell(Role::Ceiling))
 }
 
@@ -489,6 +545,7 @@ impl Model {
         // Where each picture starts, and whether it has holes.
         let mut pictures: HashMap<*const roomio_io::Picture, (u32, bool)> = HashMap::new();
         let (mut corners, mut triangles, mut looks) = (Vec::new(), Vec::new(), Vec::new());
+        let mut sorted = Vec::new();
         for draw in visible(scene, roof) {
             let s = &draw.surface;
             let mut picture = [0; 4];
@@ -517,13 +574,16 @@ impl Model {
             let mesh = &draw.mesh;
             let turn = Mat3::from_mat4(draw.transform.inverse().transpose());
             let first = corners.len();
+            let mut numbers = Vec::with_capacity(mesh.indices.len() / 3);
             for t in mesh.indices.as_chunks::<3>().0 {
                 let t = t.map(|i| i as usize);
                 let [a, b, c] =
                     t.map(|i| draw.transform.transform_point3(mesh.positions[i].into()));
                 if (b - a).cross(c - a).length_squared() < 1e-18 {
-                    continue; // too thin to be hit
+                    numbers.push(unwrap::NONE); // too thin to be hit
+                    continue;
                 }
+                numbers.push(corners.len() as u32);
                 corners.push([a, b, c]);
                 triangles.push(Triangle {
                     a: a.into(),
@@ -538,12 +598,18 @@ impl Model {
                     uvs: t.map(|i| mesh.uvs[i]),
                 });
             }
+            sorted.push(numbers);
             // From above, light comes in everywhere.
             if roof && draw.kind == Kind::Shell(Role::Glass) {
                 windows.extend(pane(&corners[first..]));
             }
         }
         let (nodes, order) = bvh::build(&corners);
+        let mut place = vec![0; order.len()];
+        (0..).zip(&order).for_each(|(new, old)| place[*old as usize] = new);
+        for number in sorted.iter_mut().flatten().filter(|n| **n != unwrap::NONE) {
+            *number = place[*number as usize];
+        }
         Self {
             nodes,
             triangles: order.iter().map(|i| triangles[*i as usize]).collect(),
@@ -551,6 +617,7 @@ impl Model {
             materials,
             texels,
             windows,
+            sorted,
         }
     }
 }
@@ -602,16 +669,38 @@ mod tests {
         sums.map(|s| s * 3.0 / (frame.width * frame.height) as f32)
     }
 
-    /// Aiming at windows only makes the picture less noisy, not brighter or
-    /// darker than waiting for light to find its way out.
-    #[test]
-    fn aiming_at_windows_does_not_change_the_light() {
+    fn apartment() -> (Arc<Scene>, Camera, Options) {
         let mut project = Project::new("Test");
         let commands = include_str!("../../../examples/apartment.json");
         project.apply(&serde_json::from_str::<Vec<Command>>(commands).unwrap()).unwrap();
         let scene = Arc::new(Scene::build(&project, None, &mut Library::default(), &|_| None));
         let camera = Camera::new(Vec3::new(5.5, 1.6, 4.0), Vec3::new(1.0, 1.0, 0.5), 1.0);
         let o = Options { width: 96, height: 64, roof: true, sky: true, ..Default::default() };
+        (scene, camera, o)
+    }
+
+    #[test]
+    fn baked_light_looks_like_followed_light() {
+        let (scene, camera, o) = apartment();
+        let gpu = Gpu::new().unwrap();
+        let mut tracer = Tracer::on(gpu.clone());
+        tracer.refine(&scene, &camera, &o, 400, Duration::from_secs(10)).unwrap();
+        let followed = thirds(&tracer.picture().unwrap());
+        tracer.bake(&scene, true, 24, Duration::from_secs(20)).unwrap();
+        let mut renderer = crate::Renderer::on(gpu).unwrap();
+        renderer.set_light(tracer.lightmap().unwrap());
+        let frame = renderer.render(&scene, &camera, &Options { lit: true, ..o }).unwrap();
+        let baked = thirds(&frame);
+        for (a, b) in followed.iter().zip(baked) {
+            assert!((a - b).abs() < 12.0, "{followed:?} {baked:?}");
+        }
+    }
+
+    /// Aiming at windows only makes the picture less noisy, not brighter or
+    /// darker than waiting for light to find its way out.
+    #[test]
+    fn aiming_at_windows_does_not_change_the_light() {
+        let (scene, camera, o) = apartment();
         let mut tracer = Tracer::on(Gpu::new().unwrap());
         let mut look = |aim: bool| {
             tracer.refine(&scene, &camera, &o, 0, Duration::ZERO).unwrap();

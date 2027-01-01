@@ -140,6 +140,12 @@ fn texture_at(triangle: u32, bary: vec2f) -> vec2f {
         + vec2f(l.u1, l.v1) * bary.x + vec2f(l.u2, l.v2) * bary.y;
 }
 
+fn normal_at(triangle: u32, bary: vec2f) -> vec3f {
+    let l = looks[triangle];
+    return normalize(unpack_normal(l.n0) * (1.0 - bary.x - bary.y)
+        + unpack_normal(l.n1) * bary.x + unpack_normal(l.n2) * bary.y);
+}
+
 fn unpack_normal(x: u32) -> vec3f {
     let p = unpack2x16snorm(x);
     var n = vec3f(p, 1.0 - abs(p.x) - abs(p.y));
@@ -493,6 +499,8 @@ struct Sample {
     selected: f32,
     normal: vec3f,
     distance: f32,
+    // Starts inside something solid
+    buried: bool,
 }
 
 /// Rare very bright samples would show as dots for a long time.
@@ -501,18 +509,20 @@ fn tame(c: vec3f, bounce: i32) -> vec3f {
     return c * min(1.0, limit / max(brightness(c), 1e-6));
 }
 
-fn follow(eye: vec3f, ray: vec3f) -> Sample {
-    var out = Sample(vec3f(0.0), vec3f(1.0), 0.0, vec3f(0.0), FAR);
+/// What arrives at a point from a direction. `likely` is how likely it was to
+/// choose this direction for light scattered there, or negative for an eye.
+fn follow(eye: vec3f, ray: vec3f, likely: f32) -> Sample {
+    var out = Sample(vec3f(0.0), vec3f(1.0), 0.0, vec3f(0.0), FAR, false);
     var o = eye;
     var d = ray;
     var weight = vec3f(1.0);
-    var bounce = 0;
+    var bounce = select(0, 1, likely > 0.0);
     // Nothing but glass so far
-    var direct = true;
+    var direct = likely <= 0.0;
     // Last place where light was scattered, and how likely this way was;
     // negative if windows were not sampled there.
     var from_ = eye;
-    var chance = -1.0;
+    var chance = likely;
     var travelled = 0.0;
     for (var steps = 0; steps < 32; steps++) {
         // The same decision has the same number in all samples.
@@ -540,8 +550,9 @@ fn follow(eye: vec3f, ray: vec3f) -> Sample {
         let image = picture(m, texture_at(hit.triangle, hit.bary));
         let base = m.color.rgb * image.rgb;
 
-        if direct {
-            out.selected = max(out.selected, m.emissive.w);
+        if direct && m.emissive.w > 0.0 {
+            // Strongest at the outline.
+            out.selected = max(out.selected, 0.1 + 0.9 * pow(1.0 - abs(dot(face, d)), 2.5));
         }
         if bitcast<u32>(t.b.w) == CLEAR {
             // Smooth panes are mirrors and tint what is behind them; rough ones,
@@ -570,9 +581,8 @@ fn follow(eye: vec3f, ray: vec3f) -> Sample {
             }
         }
 
-        let look = looks[hit.triangle];
-        var n = normalize(unpack_normal(look.n0) * (1.0 - hit.bary.x - hit.bary.y)
-            + unpack_normal(look.n1) * hit.bary.x + unpack_normal(look.n2) * hit.bary.y);
+        out.buried |= steps == 0 && !front;
+        var n = normal_at(hit.triangle, hit.bary);
         n = select(-n, n, front);
         let v = -d;
         if dot(n, v) <= 0.01 {
@@ -641,7 +651,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let first = view.size.w == 0u;
     // The first sample decides which surface the pixel shows, for the denoiser.
     let middle = select(random2(), vec2f(0.5), first);
-    let s = follow(view.eye.xyz, view_ray(vec2f(at) + middle));
+    let s = follow(view.eye.xyz, view_ray(vec2f(at) + middle), -1.0);
     // One broken sample must not blacken the pixel for good.
     let ok = all(s.light >= vec3f(0.0)) && all(s.light < vec3f(1e6));
     let light = select(vec3f(0.0), s.light, ok);
@@ -655,5 +665,82 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     } else {
         light_sum[i] += light_and_square;
         color_sum[i] += color;
+    }
+}
+
+// --- Lightmap ---------------------------------------------------------------
+
+/// The point of a triangle that a pixel of the atlas is for.
+struct Spot {
+    triangle: u32,
+    u: f32,
+    v: f32,
+}
+
+@group(2) @binding(0) var<storage, read> spots: array<Spot>;
+
+const NONE = 0xffffffffu;
+
+/// Adds a sample of the light that arrives at every spot, except straight from
+/// the sun. The sums hold: light and its squared brightness; position and how
+/// often the spot was inside something; normal and whether there is a spot.
+@compute @workgroup_size(8, 8)
+fn bake(@builtin(global_invocation_id) id: vec3u) {
+    let at = vec2u(id.x, id.y + view.size.z);
+    if any(at >= view.size.xy) {
+        return;
+    }
+    let i = at.y * view.size.x + at.x;
+    let spot = spots[i];
+    let first = view.size.w == 0u;
+    if spot.triangle == NONE {
+        if first {
+            light_sum[i] = vec4f(0.0);
+            color_sum[i] = vec4f(0.0);
+            shape[i] = vec4f(0.0);
+        }
+        return;
+    }
+    pixel = hash(at.x ^ hash(at.y));
+    let t = triangles[spot.triangle];
+    let p = t.a.xyz + t.b.xyz * spot.u + t.c.xyz * spot.v;
+    let side = normalize(cross(t.b.xyz, t.c.xyz));
+    var n = normal_at(spot.triangle, vec2f(spot.u, spot.v));
+    if dot(n, side) <= 0.0 {
+        n = side;
+    }
+    let start = p + side * SKIN;
+
+    var light = vec3f(0.0);
+    // Numbers that `follow` does not get to.
+    decision = 1000u;
+    if view.counts.x > 0u {
+        let l = toward_window(start);
+        let likely = window_chance(start, l);
+        let even = dot(n, l) / PI;
+        if even > 0.0 && likely > 0.0 && dot(side, l) > 0.0 {
+            light += surroundings(l) * open_sky(start, l) * even * balance(likely, even) / likely;
+        }
+    }
+    let r = random2();
+    let turn = vec2f(cos(2.0 * PI * r.y), sin(2.0 * PI * r.y));
+    let l = basis(n) * vec3f(turn * sqrt(r.x), sqrt(1.0 - r.x));
+    var buried = 0.0;
+    if dot(side, l) > 0.0 {
+        let s = follow(start, l, max(dot(n, l), 1e-4) / PI);
+        light += s.light;
+        buried = f32(s.buried);
+    }
+    let ok = all(light >= vec3f(0.0)) && all(light < vec3f(1e6));
+    light = select(vec3f(0.0), light, ok);
+    let bright = brightness(light);
+    let new_light = vec4f(light, bright * bright);
+    if first {
+        light_sum[i] = new_light;
+        color_sum[i] = vec4f(p, buried);
+        shape[i] = vec4f(n, 1.0);
+    } else {
+        light_sum[i] += new_light;
+        color_sum[i].w += buried;
     }
 }

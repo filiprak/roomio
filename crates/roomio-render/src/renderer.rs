@@ -3,7 +3,7 @@
 
 use crate::develop::{Develop, Exposure};
 use crate::outline::{self, LineVertex};
-use crate::{Camera, Frame, Gpu, Target};
+use crate::{Camera, Frame, Gpu, Lightmap, Target};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -28,7 +28,7 @@ const LIGHT_TARGET: [Option<wgpu::ColorTargetState>; 1] = [Some(wgpu::ColorTarge
 const GLASS_TARGET: [Option<wgpu::ColorTargetState>; 1] = [Some(wgpu::ColorTargetState {
     format: LIGHT,
     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-    write_mask: wgpu::ColorWrites::ALL,
+    write_mask: wgpu::ColorWrites::COLOR,
 })];
 
 /// What a picture should show besides the scene and camera.
@@ -47,6 +47,8 @@ pub struct Options {
     pub exposure: f32,
     /// Width in pixels of lines along the edges of everything; 0 for none.
     pub outlines: f32,
+    /// Use the light given to [`Renderer::set_light`], if there is any.
+    pub lit: bool,
 }
 
 impl Default for Options {
@@ -60,6 +62,7 @@ impl Default for Options {
             highlight: None,
             exposure: 0.0,
             outlines: 0.0,
+            lit: false,
         }
     }
 }
@@ -91,12 +94,21 @@ struct Instance {
     emissive: Vec4,
 }
 
+/// Numbers per corner: position, normal, texture and lightmap coordinates.
+pub(crate) const FLAT_VERTEX: usize = 10;
+
+/// A mesh that is ready to be drawn.
+#[derive(Clone)]
+pub(crate) struct GpuFlat {
+    pub vertices: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+    pub count: u32,
+}
+
 struct GpuMesh {
     /// Keeps the address, which is the cache key, from being reused.
     _source: Arc<Mesh>,
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    count: u32,
+    flat: GpuFlat,
     /// Made when first needed, as not everyone wants to see them.
     lines: Option<Lines>,
 }
@@ -130,7 +142,13 @@ pub struct Renderer {
     develop: Develop,
     globals: wgpu::Buffer,
     scene_layout: wgpu::BindGroupLayout,
-    shadow_bind: wgpu::BindGroup,
+    light_layout: wgpu::BindGroupLayout,
+    shadow_sampler: wgpu::Sampler,
+    light_sampler: wgpu::Sampler,
+    /// Without and with a roof.
+    lights: [Option<Lightmap>; 2],
+    /// For when there is no lightmap.
+    no_light: wgpu::TextureView,
     shadow_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
     meshes: HashMap<usize, GpuMesh>,
@@ -190,14 +208,16 @@ impl Renderer {
         let scene_layout = layout("scene", &[entry(0, both, uniform), entry(1, both, storage)]);
         let comparison = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison);
         let filtering = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
-        let shadow_layout = layout(
-            "shadow",
+        let float = |filterable| texture(wgpu::TextureSampleType::Float { filterable });
+        let light_layout = layout(
+            "light",
             &[
                 entry(0, fragment, texture(wgpu::TextureSampleType::Depth)),
                 entry(1, fragment, comparison),
+                entry(2, both, float(true)),
+                entry(3, fragment, filtering),
             ],
         );
-        let float = |filterable| texture(wgpu::TextureSampleType::Float { filterable });
         let picture_layout =
             layout("picture", &[entry(0, fragment, float(true)), entry(1, fragment, filtering)]);
 
@@ -209,10 +229,12 @@ impl Renderer {
             })
         };
         let lit =
-            pipeline_layout(&[Some(&scene_layout), Some(&shadow_layout), Some(&picture_layout)]);
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+            pipeline_layout(&[Some(&scene_layout), Some(&light_layout), Some(&picture_layout)]);
+        let attributes = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2
+        ];
         let vertices = [Some(wgpu::VertexBufferLayout {
-            array_stride: 32,
+            array_stride: FLAT_VERTEX as u64 * 4,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attributes,
         })];
@@ -314,20 +336,12 @@ impl Renderer {
             compare: Some(LessEqual),
             ..Default::default()
         });
-        let shadow_bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow"),
-            layout: &shadow_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&shadow_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-            ],
+        let light_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
+        let no_light = texture_view(d, "no light", 1, 1, LIGHT, 1);
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -346,7 +360,11 @@ impl Renderer {
             develop: Develop::new(d),
             globals,
             scene_layout,
-            shadow_bind,
+            light_layout,
+            shadow_sampler,
+            light_sampler,
+            lights: [None, None],
+            no_light,
             shadow_view,
             sampler,
             meshes: HashMap::new(),
@@ -354,6 +372,18 @@ impl Renderer {
             targets: None,
             gpu,
         })
+    }
+
+    /// Keeps light to draw scenes with from now on. Replaces what there was for
+    /// scenes with, or without, a roof.
+    pub fn set_light(&mut self, light: Lightmap) {
+        let roof = light.roof as usize;
+        self.lights[roof] = Some(light);
+    }
+
+    /// The light for scenes with or without a roof.
+    pub fn light(&self, roof: bool) -> Option<&Lightmap> {
+        self.lights[roof as usize].as_ref()
     }
 
     pub fn device_name(&self) -> &str {
@@ -368,23 +398,25 @@ impl Renderer {
         let (d, queue) = (&self.gpu.device, &self.gpu.queue);
 
         let is_ceiling = |x: &Draw| x.kind == Kind::Shell(Role::Ceiling);
-        let mut draws: Vec<&Draw> =
-            scene.draws.iter().filter(|x| o.roof || !is_ceiling(x)).collect();
+        let visible: Vec<&Draw> = scene.draws.iter().filter(|x| o.roof || !is_ceiling(x)).collect();
+        let light = self.light(o.roof).filter(|_| o.lit);
+        let flats = light.map_or_else(|| vec![None; visible.len()], |l| l.meshes(&visible));
+        let mut draws: Vec<(&Draw, Option<&GpuFlat>)> = visible.into_iter().zip(flats).collect();
         // Solid things first, then see-through ones from far to near.
         let far = |x: &Draw| {
             let p = x.mesh.positions.first().copied().unwrap_or_default();
             x.transform.transform_point3(p.into()).distance(camera.eye)
         };
-        let clear = |x: &&Draw| x.surface.alpha < 1.0;
+        let clear = |x: &(&Draw, Option<&GpuFlat>)| x.0.surface.alpha < 1.0;
         draws.sort_by(|a, b| {
             clear(a).cmp(&clear(b)).then_with(|| {
-                if clear(a) { far(b).total_cmp(&far(a)) } else { std::cmp::Ordering::Equal }
+                if clear(a) { far(b.0).total_cmp(&far(a.0)) } else { std::cmp::Ordering::Equal }
             })
         });
         let first_clear = draws.iter().position(clear).unwrap_or(draws.len()) as u32;
         let mut instances: Vec<Instance> = draws
             .iter()
-            .map(|x| {
+            .map(|(x, _)| {
                 let s = &x.surface;
                 let selected = o.highlight == Some(x.object) && o.highlight.is_some();
                 Instance {
@@ -427,17 +459,30 @@ impl Renderer {
                     targets.output.width as f32,
                     targets.output.height as f32,
                     o.outlines,
-                    0.0,
+                    light.is_some() as u32 as f32,
                 ),
                 ..globals(scene, camera, view_proj, o)
             }),
         );
 
+        let light_view = light.map_or(&self.no_light, |l| &l.view);
+        let light_bind = crate::tracer::bind(
+            d,
+            &self.light_layout,
+            &[
+                wgpu::BindingResource::TextureView(&self.shadow_view),
+                wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                wgpu::BindingResource::TextureView(light_view),
+                wgpu::BindingResource::Sampler(&self.light_sampler),
+            ],
+        );
+
         let mut encoder = d.create_command_encoder(&Default::default());
         let draw = |pass: &mut wgpu::RenderPass, range: std::ops::Range<u32>, pictures: bool| {
             for i in range {
-                let x = draws[i as usize];
-                let Some(mesh) = self.meshes.get(&address(&x.mesh)) else { continue };
+                let (x, flat) = draws[i as usize];
+                let plain = self.meshes.get(&address(&x.mesh)).map(|m| &m.flat);
+                let Some(mesh) = flat.or(plain) else { continue };
                 if pictures {
                     let key = x.surface.picture.as_ref().map_or(WHITE, address);
                     pass.set_bind_group(2, &self.pictures[&key].bind, &[]);
@@ -473,7 +518,7 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_bind_group(0, &scene_bind, &[]);
-            pass.set_bind_group(1, &self.shadow_bind, &[]);
+            pass.set_bind_group(1, &light_bind, &[]);
             pass.set_bind_group(2, &self.pictures[&WHITE].bind, &[]);
             pass.set_pipeline(&self.backdrop);
             pass.draw(0..3, 0..1);
@@ -483,7 +528,7 @@ impl Renderer {
             draw(&mut pass, first_clear..draws.len() as u32, true);
             if o.outlines > 0.0 {
                 pass.set_pipeline(&self.line);
-                for (i, x) in (0..).zip(&draws) {
+                for (i, (x, _)) in (0..).zip(&draws) {
                     let mesh = self.meshes.get(&address(&x.mesh));
                     let Some(lines) = mesh.and_then(|m| m.lines.as_ref()) else { continue };
                     pass.set_vertex_buffer(0, lines.vertices.slice(..));
@@ -492,7 +537,7 @@ impl Renderer {
                 }
             }
         }
-        let exposure = Exposure { stops: o.exposure, adapt: false, glow: false };
+        let exposure = Exposure { stops: o.exposure, adapt: o.roof && light.is_some() };
         let output = &targets.output.view;
         self.develop.run(queue, &mut encoder, &targets.develop, output, exposure);
         targets.output.finish(&self.gpu, encoder)
@@ -522,18 +567,27 @@ impl Renderer {
             };
             let mesh = self.meshes.entry(address(&x.mesh)).or_insert_with(|| {
                 let m = &x.mesh;
-                let vertices: Vec<[f32; 8]> = (0..m.positions.len())
+                let vertices: Vec<[f32; FLAT_VERTEX]> = (0..m.positions.len())
                     .map(|i| {
                         let ([a, b, c], [d, e, f], [g, h]) =
                             (m.positions[i], m.normals[i], m.uvs[i]);
-                        [a, b, c, d, e, f, g, h]
+                        // Not in any lightmap
+                        [a, b, c, d, e, f, g, h, -1.0, -1.0]
                     })
                     .collect();
                 GpuMesh {
                     _source: m.clone(),
-                    vertices: buffer(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
-                    indices: buffer(bytemuck::cast_slice(&m.indices), wgpu::BufferUsages::INDEX),
-                    count: m.indices.len() as u32,
+                    flat: GpuFlat {
+                        vertices: buffer(
+                            bytemuck::cast_slice(&vertices),
+                            wgpu::BufferUsages::VERTEX,
+                        ),
+                        indices: buffer(
+                            bytemuck::cast_slice(&m.indices),
+                            wgpu::BufferUsages::INDEX,
+                        ),
+                        count: m.indices.len() as u32,
+                    },
                     lines: None,
                 }
             });

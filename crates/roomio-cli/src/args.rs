@@ -151,8 +151,12 @@ pub enum Action {
         /// Follow the light as it bounces through the rooms; takes longer
         #[arg(long, conflicts_with = "outlines")]
         realistic: bool,
-        /// Light paths per pixel of a realistic picture; more take longer and
-        /// leave less noise
+        /// Light the surfaces first, then draw them, like the app does while
+        /// one walks around; no reflections
+        #[arg(long, requires = "realistic")]
+        baked: bool,
+        /// Light paths per pixel of a realistic picture, or per spot with
+        /// --baked; more take longer and leave less noise
         #[arg(long, default_value_t = 256, requires = "realistic",
               value_parser = clap::value_parser!(u32).range(1..=65536))]
         samples: u32,
