@@ -1,6 +1,6 @@
 //! The 3D side of the window: cameras, mouse and keyboard in 3D.
 
-use crate::editor::Tool;
+use crate::editor::{Hold, Tool};
 use crate::engine::{Engine, Job, Picture, Preview};
 use crate::frame::{self, FrameImage, render_image};
 use crate::workspace::Workspace;
@@ -37,7 +37,8 @@ enum Drag {
     /// Orbit around the model, or look around while walking.
     Look,
     Pan,
-    /// Work on the plan through the 3D picture, at this height in metres.
+    /// Draw or place something new through the 3D picture, at this height in
+    /// metres. What is there already can only be moved on the plan.
     Plan(f32),
 }
 
@@ -356,7 +357,6 @@ impl Workspace {
         let hit = self.viewport.pick(e.position);
         let floor = self.editor.floor();
         let base = (self.editor.project().floor_elevation(floor.id) / 1000.0) as f32;
-        let add = e.modifiers.secondary(cx);
         let drag = if e.button != MouseButton::Left || self.space || e.modifiers.shift {
             Drag::Pan
         } else if self.editor.tool != Tool::Select {
@@ -365,20 +365,11 @@ impl Workspace {
             let on_wall = matches!(self.editor.tool, Tool::Opening(_));
             Drag::Plan(hit.filter(|_| on_wall).map_or(base, |(_, p)| p.y))
         } else {
-            match hit {
-                // Only what is already selected moves, so that turning the
-                // view never shifts furniture by accident.
-                Some((id, p))
-                    if !add && self.editor.is_selected(id) && floor.item(id).is_some() =>
-                {
-                    Drag::Plan(p.y)
-                }
-                _ => Drag::Look,
-            }
+            Drag::Look
         };
         if let Drag::Plan(height) = drag {
             let Some(at) = self.plan_point(e.position, height) else { return };
-            self.editor.pointer_down(at, false, false);
+            self.editor.pointer_down(at, Hold::Nothing);
         }
         self.viewport.press =
             Some(Press { drag, start: e.position, last: e.position, moved: false });
@@ -509,7 +500,7 @@ impl Workspace {
             }
         });
         let outlines = ToolButton::new("outlines", IconName::Box, "Outlines")
-            .when(!walking, |b| b.shortcut("E"))
+            .shortcut("U")
             .active(self.settings.outlines)
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus, cx);

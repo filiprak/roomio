@@ -1,6 +1,6 @@
 //! The main window: toolbars, the plan, side panels and keyboard handling.
 
-use crate::editor::{Editor, Tool};
+use crate::editor::{Editor, Hold, Tool};
 use crate::imports::{Previews, UnderlayImage};
 use crate::inspector::Fields;
 use crate::plan;
@@ -270,9 +270,16 @@ impl Workspace {
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.in_3d = false;
-        let pan = e.button == MouseButton::Middle || self.space;
-        let add = e.modifiers.secondary(cx);
-        self.editor.pointer_down(self.on_plan(e.position), pan, add);
+        let hold = if e.button == MouseButton::Middle || self.space {
+            Hold::Look
+        } else if e.modifiers.secondary(cx) {
+            Hold::Add
+        } else if e.modifiers.shift {
+            Hold::Move
+        } else {
+            Hold::Nothing
+        };
+        self.editor.pointer_down(self.on_plan(e.position), hold);
         cx.notify();
     }
 
@@ -350,8 +357,11 @@ impl Workspace {
                 _ => return,
             }
         } else if let Some(direction) = arrow {
-            self.editor.nudge(direction, m.shift);
-            self.report(window, cx);
+            // Like dragging: only on the plan, and only when meant.
+            if !self.in_3d && m.shift {
+                self.editor.nudge(direction, m.alt);
+                self.report(window, cx);
+            }
         } else {
             let typed = e.keystroke.key_char.as_deref().and_then(|s| s.chars().next());
             match key {
@@ -363,15 +373,16 @@ impl Workspace {
                 _ if typed.is_some_and(|c| self.editor.type_char(c)) => {}
                 "v" => self.editor.set_tool(Tool::Select),
                 "r" => self.editor.set_tool(Tool::Room),
-                "w" => self.editor.set_tool(Tool::Wall),
-                "d" => self.editor.set_tool(Tool::Opening(OpeningKind::Door)),
+                // W A S D, Q and E are for walking in 3D and do nothing else.
+                "b" => self.editor.set_tool(Tool::Wall),
+                "h" => self.editor.set_tool(Tool::Opening(OpeningKind::Door)),
                 "n" => self.editor.set_tool(Tool::Opening(OpeningKind::Window)),
                 "o" => self.editor.set_tool(Tool::Opening(OpeningKind::Opening)),
                 "p" => self.editor.set_tool(Tool::Patch),
                 "f" => self.library = !self.library,
-                "t" => self.editor.turn_selection(),
+                "t" if !self.in_3d => self.editor.turn_selection(),
                 "g" => self.change_settings(|s| s.grid = !s.grid, window, cx),
-                "e" => self.change_settings(|s| s.outlines = !s.outlines, window, cx),
+                "u" => self.change_settings(|s| s.outlines = !s.outlines, window, cx),
                 "l" => self.change_settings(|s| s.realistic = !s.realistic, window, cx),
                 "0" => self.fit(),
                 "1" => self.set_show(Show::Plan),
@@ -508,8 +519,8 @@ impl Workspace {
         let tools = [
             (IconName::MousePointer2, "Select and move", "V", Tool::Select),
             (IconName::SquareDashed, "Draw room", "R", Tool::Room),
-            (IconName::PenLine, "Draw walls", "W", Tool::Wall),
-            (IconName::DoorOpen, "Add door", "D", door),
+            (IconName::PenLine, "Draw walls", "B", Tool::Wall),
+            (IconName::DoorOpen, "Add door", "H", door),
             (IconName::Grid2x2, "Add window", "N", window),
             (IconName::RectangleVertical, "Add opening", "O", opening),
             (IconName::PaintRoller, "Add floor patch", "P", Tool::Patch),
@@ -833,14 +844,12 @@ impl Workspace {
                 "Walk with W A S D or the arrow keys, Q and E go down and up. Drag to look around, click a door to open or close it. Shift is faster."
             }
             Tool::Select if self.in_3d => {
-                "Drag to turn, right-drag to move, scroll to zoom. Drag selected furniture. Ctrl+click selects more."
+                "Drag to turn, right-drag to move, scroll to zoom. Ctrl+click selects more. Things can be moved on the plan."
             }
             Tool::Select if !self.editor.selection().is_empty() => {
-                "Drag to move. Ctrl+click selects more. Arrow keys nudge, Delete removes, Ctrl+Z undoes."
+                "Hold Shift to move it, by dragging or with the arrow keys. Ctrl+click selects more, Delete removes, Ctrl+Z undoes."
             }
-            Tool::Select => {
-                "Click something to change it. Scroll to zoom, hold Space to move around."
-            }
+            Tool::Select => "Click something to change it. Scroll to zoom, drag to move around.",
             Tool::Room if drawing => "Click the opposite corner, or type a size like 400x350.",
             Tool::Room => "Click the first corner of the room.",
             Tool::Patch if drawing => "Click the opposite corner, or type a size like 240x90.",

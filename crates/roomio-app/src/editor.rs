@@ -56,9 +56,27 @@ impl View {
     }
 }
 
+/// What is held down while pressing the pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hold {
+    #[default]
+    Nothing,
+    /// Moves the view, whatever is there.
+    Look,
+    /// Clicks change what else is selected.
+    Add,
+    /// Drags move things. Without it they never do, so that looking around
+    /// cannot rearrange the apartment by accident.
+    Move,
+}
+
 #[derive(Debug, Clone)]
 enum Drag {
     Pan,
+    /// Selects this when clicked, looks around when dragged.
+    Pick {
+        id: Id,
+    },
     Item {
         id: Id,
         grab: Pt,
@@ -174,7 +192,7 @@ impl Editor {
     }
 
     pub fn is_panning(&self) -> bool {
-        matches!(&self.press, Some(Press { moved: true, drag: Drag::Pan, .. }))
+        matches!(&self.press, Some(Press { moved: true, drag: Drag::Pan | Drag::Pick { .. }, .. }))
     }
 
     /// Call after the shown project changed in any way.
@@ -383,15 +401,15 @@ impl Editor {
         }
     }
 
-    /// With `add` the click changes what else is selected.
-    pub fn pointer_down(&mut self, screen: Pt, pan: bool, add: bool) {
+    pub fn pointer_down(&mut self, screen: Pt, hold: Hold) {
+        let pan = hold == Hold::Look;
         let plan = self.view.to_plan(screen);
         self.pointer = plan;
         self.problem = None;
         let drag = if pan {
             Drag::Pan
         } else if self.tool == Tool::Select {
-            self.grab(plan, add)
+            self.grab(plan, hold)
         } else {
             self.hover(plan);
             Drag::Draw
@@ -421,7 +439,7 @@ impl Editor {
         let by = screen - std::mem::replace(&mut press.last, screen);
         let (drag, begin) = (press.drag.clone(), press.plan);
         match drag {
-            Drag::Pan => self.view.pan(by),
+            Drag::Pan | Drag::Pick { .. } => self.view.pan(by),
             drag => self.drag(&drag, begin, plan),
         }
     }
@@ -437,7 +455,8 @@ impl Editor {
                 }
             }
             // A click on one of several picks just that one.
-            Drag::Item { id, .. } if !press.moved => self.select([id]),
+            Drag::Pick { id } | Drag::Item { id, .. } if !press.moved => self.select([id]),
+            Drag::Pick { .. } => {}
             Drag::Draw => self.draw(plan, press.moved),
             _ if press.moved => {
                 self.accept();
@@ -480,12 +499,15 @@ impl Editor {
         item.at + pt(0.0, out).rotated(item.rotation)
     }
 
-    fn grab(&mut self, p: Pt, add: bool) -> Drag {
-        if add {
+    fn grab(&mut self, p: Pt, hold: Hold) -> Drag {
+        if hold == Hold::Add {
             if let Some(id) = self.hit(p) {
                 self.toggle(id);
             }
             return Drag::Draw;
+        }
+        if hold != Hold::Move {
+            return self.hit(p).map_or(Drag::Pan, |id| Drag::Pick { id });
         }
         let reach = GRAB / self.view.scale;
         let floor = self.floor();
@@ -514,9 +536,8 @@ impl Editor {
             Drag::Room { id }
         } else {
             // Rooms cover most of the plan: only a selected room can be
-            // dragged, otherwise moving around would rearrange the apartment.
-            self.select([id]);
-            return Drag::Draw;
+            // dragged, as one easily misses something in it.
+            return Drag::Pick { id };
         };
         // Furniture that is selected together moves together.
         if !(self.is_selected(id) && matches!(drag, Drag::Item { .. })) {
@@ -531,9 +552,9 @@ impl Editor {
         let Some(floor) = saved else { return };
         let reach = GRAB / self.view.scale;
         let command = match *drag {
-            Drag::Pan => return,
+            Drag::Pan | Drag::Pick { .. } => return,
             Drag::Draw if self.tool == Tool::Select => {
-                // Press on an unselected room, then drag: look around.
+                // Nothing to draw: look around.
                 let by = self.view.to_screen(p) - self.view.to_screen(begin);
                 self.view.pan(by);
                 return;
@@ -1033,13 +1054,16 @@ mod tests {
         fn click(&mut self, x: f64, y: f64) {
             let s = self.px(x, y);
             self.e.pointer_move(s);
-            self.e.pointer_down(s, false, false);
+            self.e.pointer_down(s, Hold::Nothing);
             self.e.pointer_up(s);
         }
         fn drag(&mut self, a: (f64, f64), b: (f64, f64)) {
+            self.drag_with(Hold::Move, a, b);
+        }
+        fn drag_with(&mut self, hold: Hold, a: (f64, f64), b: (f64, f64)) {
             let (a, b) = (self.px(a.0, a.1), self.px(b.0, b.1));
             self.e.pointer_move(a);
-            self.e.pointer_down(a, false, false);
+            self.e.pointer_down(a, hold);
             for i in 1..=4 {
                 self.e.pointer_move(a.lerp(b, i as f64 / 4.0));
             }
@@ -1167,7 +1191,7 @@ mod tests {
         let ids = d.e.commit(vec![table(0.0), table(3000.0), table(6000.0)]);
         let add = |d: &mut Desk, x: f64, y: f64| {
             let s = d.px(x, y);
-            d.e.pointer_down(s, false, true);
+            d.e.pointer_down(s, Hold::Add);
             d.e.pointer_up(s);
         };
         let other = |d: &Desk| Store::open(d.e.store.path()).unwrap().selection().unwrap();
@@ -1216,6 +1240,31 @@ mod tests {
         d.drag((2000., 1500.), (2500., 1500.));
         assert_eq!(d.e.store.revision(), before);
         assert!((d.e.view.center.x - (center.x - 500.)).abs() < 1.0, "{:?}", d.e.view.center);
+    }
+
+    #[test]
+    fn nothing_moves_unless_asked_to() {
+        let mut d = desk();
+        d.room();
+        d.e.set_tool(Tool::Place("sofa".into()));
+        d.click(2000., 1500.);
+        let item = d.floor().items[0].clone();
+        let (room, wall) = (d.floor().rooms[0].id, d.floor().walls[0].id);
+        let before = d.e.store.revision();
+        for id in [item.id, room, wall] {
+            d.e.select([id]);
+            let handle = d.e.handle(&item);
+            // The sofa, its handle, the floor, a wall and a corner.
+            let spots = [(item.at.x, item.at.y), (handle.x, handle.y), (500., 2500.)];
+            for spot in spots.into_iter().chain([(2000., 0.), (0., 0.)]) {
+                let center = d.e.view.center;
+                d.drag_with(Hold::Nothing, spot, (spot.0 + 700., spot.1 + 400.));
+                assert!(d.e.view.center.dist(center) > 700., "it looks around");
+                d.e.view.center = center;
+                assert_eq!(d.e.selection(), [id]);
+            }
+        }
+        assert_eq!(d.e.store.revision(), before);
     }
 
     #[test]

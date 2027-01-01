@@ -108,10 +108,19 @@ impl App {
         Store::open(&self.file).unwrap().project().clone()
     }
     fn press(&mut self, p: Point<Pixels>) {
+        self.press_with(p, Modifiers::default());
+    }
+    fn press_with(&mut self, p: Point<Pixels>, modifiers: Modifiers) {
         let button = MouseButton::Left;
         self.off.input(MouseMoveEvent { position: p, ..Default::default() }).unwrap();
         self.off
-            .input(MouseDownEvent { button, position: p, click_count: 1, ..Default::default() })
+            .input(MouseDownEvent {
+                button,
+                position: p,
+                modifiers,
+                click_count: 1,
+                ..Default::default()
+            })
             .unwrap();
     }
     fn release(&mut self, p: Point<Pixels>) {
@@ -140,7 +149,13 @@ impl App {
         self.off.input(MouseUpEvent { button, position, modifiers, click_count }).unwrap();
     }
     fn drag(&mut self, a: (f32, f32), b: (f32, f32)) {
-        self.press(at(a.0, a.1));
+        self.drag_with(Modifiers::default(), a, b);
+    }
+    fn shift_drag(&mut self, a: (f32, f32), b: (f32, f32)) {
+        self.drag_with(Modifiers { shift: true, ..Default::default() }, a, b);
+    }
+    fn drag_with(&mut self, modifiers: Modifiers, a: (f32, f32), b: (f32, f32)) {
+        self.press_with(at(a.0, a.1), modifiers);
         for i in 1..=4 {
             let t = i as f32 / 4.0;
             let position = at(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
@@ -214,7 +229,16 @@ fn draws_an_apartment() {
     let p = app.saved();
     assert_eq!(p.floors[0].rooms.len(), 2);
 
-    app.keys("d");
+    // The keys for walking do nothing else.
+    for key in ["w", "a", "s", "d", "q", "e"] {
+        app.keys(key);
+        // This looks around, there and back.
+        app.drag((250.0, 200.0), (350.0, 250.0));
+        app.drag((350.0, 250.0), (250.0, 200.0));
+    }
+    assert_eq!(app.saved(), p);
+    assert!(!app.settings().load().unwrap().outlines);
+    app.keys("h");
     app.click(600.0, 250.0);
     app.keys("n");
     app.click(400.0, 150.0);
@@ -262,7 +286,7 @@ fn works_in_3d() {
     assert!(app.settle() != before, "dragging turns the model");
     app.keys("0");
 
-    // Straight from above, the sofa is easy to find and drag.
+    // Straight from above, the sofa is easy to find.
     app.drag((500.0, 200.0), (500.0, 600.0));
     app.settle();
     app.shot("above");
@@ -272,10 +296,12 @@ fn works_in_3d() {
     app.settle();
     app.shot("selected");
     assert_eq!(sofa(&app), start, "a click only selects");
-    app.drag((397.0, 330.0), (480.0, 250.0));
-    assert!(sofa(&app).dist(start) > 500.0, "a selected sofa can be dragged in 3D");
-    app.settle();
-    app.shot("moved");
+    let shift = Modifiers { shift: true, ..Default::default() };
+    app.key("left", shift);
+    app.keys("t");
+    app.shift_drag((397.0, 330.0), (480.0, 250.0));
+    app.drag((480.0, 250.0), (397.0, 330.0));
+    assert_eq!(sofa(&app), start, "nothing moves in 3D");
 
     let segments = at(960.0, 70.0);
     app.click(segments.x.into(), segments.y.into());
@@ -333,7 +359,12 @@ fn lamps_can_be_placed_moved_and_switched() {
     app.shot("lamp");
     app.click(SWITCH_BUTTON.0, SWITCH_BUTTON.1);
     assert_eq!(lamps(&app)[0].light, Some(0.0));
-    app.drag(LAMP, (LAMP.0 + 60.0, LAMP.1));
+    let shift = Modifiers { shift: true, ..Default::default() };
+    app.key("right", Modifiers::default());
+    assert_eq!(lamps(&app)[0].at, before[0].at, "arrow keys need Shift");
+    app.key("right", shift);
+    app.key("left", shift);
+    app.shift_drag(LAMP, (LAMP.0 + 60.0, LAMP.1));
     assert!(lamps(&app)[0].at.x > before[0].at.x + 1000.0);
     app.click(FURNITURE_TOOL.0, FURNITURE_TOOL.1);
     app.shot("library");
@@ -352,7 +383,7 @@ fn lamps_can_be_placed_moved_and_switched() {
     app.off.input(wheel).unwrap();
     app.settle();
     app.shot("lamps");
-    app.drag(PENDANT, (PENDANT.0, PENDANT.1 + 40.0));
+    app.shift_drag(PENDANT, (PENDANT.0, PENDANT.1 + 40.0));
     let items = app.saved().floors[0].items.clone();
     let find = |model: &str| items.iter().find(|i| i.model == model).unwrap().at;
     assert!(find("pendant-lamp").y > 2000.0, "{}", find("pendant-lamp").y);
@@ -477,7 +508,7 @@ fn outlines_can_be_switched_on_and_stay_on() {
         middle.filter(|(.., p)| p.0[..3].iter().all(|v| *v < 60)).count()
     };
     let plain = dark(&mut app);
-    app.keys("e");
+    app.keys("u");
     let lined = dark(&mut app);
     app.shot("outlines");
     assert!(lined > plain + 2000, "{plain} dark pixels became {lined}");

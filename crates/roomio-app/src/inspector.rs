@@ -472,7 +472,7 @@ impl Workspace {
                             }
                         },
                     )))
-                    .child(hint("Drag the round handles to move a corner.", cx)),
+                    .child(hint("Hold Shift and drag a round handle to move a corner.", cx)),
             )
             .child(self.delete_section("Delete wall", cx))
             .into_any_element()

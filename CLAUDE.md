@@ -27,6 +27,7 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
   the newest revision; the app polls `Store::refresh` for outside changes.
 - What is selected in the app is in the project file for the CLI to read, but not in the `Project`:
   `roomio selection`. Change it through `Editor::select`, which also publishes it.
+- Things that are there move only on the plan and only with Shift held, never in the 3D view.
 - Preferences of the person go in `roomio_store::Settings` and the settings dialog; what belongs
   to a home (units, facade) stays in the `Project`.
 - Surroundings are photos in `roomio-render/assets` (CC0, see its README), one for each place and
