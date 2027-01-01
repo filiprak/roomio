@@ -53,12 +53,13 @@ pub fn report(r: &Report) -> String {
             };
             let _ = writeln!(
                 s,
-                "  {kind} {}: {} × {} in wall {}, {} from its start",
+                "  {kind} {}: {} × {} in wall {}, {} from its start{}",
                 o.id,
                 u.length(o.width),
                 u.length(o.height),
                 o.wall,
-                u.length(o.offset)
+                u.length(o.offset),
+                if o.closed { ", closed" } else { "" }
             );
         }
         for i in &f.items {

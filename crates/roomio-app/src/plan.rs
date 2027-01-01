@@ -198,7 +198,9 @@ impl Drawing<'_> {
                         self.at(hinge + (out * c + along * s) * o.width)
                     })
                     .collect();
-                self.line(self.at(hinge), swing[0], 2.0, color);
+                // The arc of a closed door still shows which way it opens.
+                let leaf = if o.closed { swing[swing.len() - 1] } else { swing[0] };
+                self.line(self.at(hinge), leaf, 2.0, color);
                 self.shapes.push(Shape::Line {
                     points: swing,
                     closed: false,

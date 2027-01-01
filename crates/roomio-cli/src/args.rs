@@ -84,6 +84,9 @@ pub enum Action {
         /// Doors: open to the other side of the wall
         #[arg(long)]
         flip_side: Option<bool>,
+        /// Doors: shut it, or open it again with `false`
+        #[arg(long)]
+        closed: Option<bool>,
     },
     /// Place and change furniture
     #[command(subcommand)]

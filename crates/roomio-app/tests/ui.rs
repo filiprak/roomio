@@ -32,6 +32,10 @@ const PENDANT: (f32, f32) = (421.0, 306.0);
 const FURNITURE_TOOL: (f32, f32) = (22.0, 310.0);
 const LAMP_MODEL: (f32, f32) = (150.0, 600.0);
 
+/// The door in the top wall, and where to close it.
+const TOP_DOOR: (f32, f32) = (286.0, 237.0);
+const SWING_BUTTON: (f32, f32) = (1060.0, 317.0);
+
 /// In the settings dialog.
 const DARK_BUTTON: (f32, f32) = (760.0, 178.0);
 /// There while realistic light is on.
@@ -328,6 +332,44 @@ fn lamps_can_be_placed_moved_and_switched() {
     let find = |model: &str| items.iter().find(|i| i.model == model).unwrap().at;
     assert!(find("pendant-lamp").y > 2000.0, "{}", find("pendant-lamp").y);
     assert_eq!(find("table").y, 1700.0);
+}
+
+#[test]
+fn doors_close_and_open() {
+    // A wide door in every wall, so that there is one wherever one looks.
+    let mut app = App::start(
+        r#"[{"op": "add_room", "points": [[0, 0], [4000, 0], [4000, 4000], [0, 4000]]},
+            {"op": "add_opening", "wall": 2, "kind": "door", "width": 3000},
+            {"op": "add_opening", "wall": 3, "kind": "door", "width": 3000},
+            {"op": "add_opening", "wall": 4, "kind": "door", "width": 3000},
+            {"op": "add_opening", "wall": 5, "kind": "door", "width": 3000}]"#,
+    );
+    let closed = |app: &App| app.saved().floors[0].openings.iter().filter(|o| o.closed).count();
+    let doors: Vec<_> = app.saved().floors[0].openings.iter().map(|o| o.id).collect();
+    assert_eq!(closed(&app), 0);
+    app.shot("doors");
+    app.click(TOP_DOOR.0, TOP_DOOR.1);
+    app.shot("door");
+    app.click(SWING_BUTTON.0, SWING_BUTTON.1);
+    app.shot("door-closed");
+    assert_eq!(closed(&app), 1);
+    app.click(SWING_BUTTON.0, SWING_BUTTON.1);
+    assert_eq!(closed(&app), 0);
+
+    let close = |id: &u32| format!(r#"{{"op": "update_opening", "id": {id}, "closed": true}}"#);
+    let all: Vec<_> = doors.iter().map(close).collect();
+    let all: Vec<Command> = serde_json::from_str(&format!("[{}]", all.join(","))).unwrap();
+    Store::open(&app.file).unwrap().apply(&all).unwrap();
+    app.off.cx.advance_clock(Duration::from_secs(1));
+    app.keys("3");
+    app.settle();
+    app.click(960.0, 70.0);
+    let before = app.settle();
+    app.shot("walk-closed");
+    app.click(350.0, 420.0);
+    assert!(app.settle() != before, "the door swings open");
+    app.shot("walk-open");
+    assert_eq!(closed(&app), 3, "a click while walking opens the door");
 }
 
 #[test]

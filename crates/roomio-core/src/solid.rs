@@ -309,11 +309,13 @@ fn opening(b: &mut Builder, o: &Opening, wall: &Wall, threshold: &str) {
             ] {
                 frame.cuboid(c, axes, half);
             }
-            // The leaf stands open, so that one can look and walk through.
             let (hinge, along) = if o.flip_hinge { (q, -dir) } else { (p, dir) };
             let out = if o.flip_side { -n } else { n };
-            let hinge = hinge + along * BAR + out * (wall.thickness / 2.0);
-            let (s, c) = 82f64.to_radians().sin_cos();
+            // An open leaf turns about the face of the wall; a closed one lies
+            // within the depth of the frame.
+            let (angle, depth) = if o.closed { (0f64, -10.0) } else { (82.0, 0.0) };
+            let hinge = hinge + along * BAR + out * (wall.thickness / 2.0 + depth);
+            let (s, c) = angle.to_radians().sin_cos();
             let leaf = along * c + out * s;
             let across = leaf.perp();
             let (lw, lh) = (w - 2.0 * BAR, h - BAR - 8.0);
@@ -390,6 +392,28 @@ mod tests {
         };
         assert!((sum(&|p| p.object == room && p.role == Role::Floor) - 12.0).abs() < 1e-4);
         assert!((sum(&|p| p.object == room && p.role == Role::Ceiling) - 24.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_closed_door_fills_its_opening() {
+        let mut p = home();
+        // How far the door reaches out of the wall, which runs along x.
+        let reach = |p: &Project| {
+            let f = &p.floors[0];
+            let door = f.openings[0].id;
+            let parts = floor_parts(p, f, &Layout::of(f));
+            let joinery = parts.iter().filter(|p| p.object == door && p.role == Role::Joinery);
+            let zs = joinery.flat_map(|p| p.mesh.positions.iter().map(|v| v[2]));
+            let (lo, hi) = zs.fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+            hi - lo
+        };
+        assert!(reach(&p) > 0.9);
+        p.floors[0].openings[0].closed = true;
+        for (hinge, side) in [(false, false), (true, false), (false, true), (true, true)] {
+            p.floors[0].openings[0].flip_hinge = hinge;
+            p.floors[0].openings[0].flip_side = side;
+            assert!(reach(&p) < 0.25);
+        }
     }
 
     #[test]

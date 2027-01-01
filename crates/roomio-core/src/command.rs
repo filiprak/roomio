@@ -154,6 +154,9 @@ pub enum Command {
         flip_hinge: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flip_side: Option<bool>,
+        /// Doors only: shuts the door, or opens it with `false`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        closed: Option<bool>,
     },
     AddItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -269,6 +272,8 @@ impl Command {
             Self::AddOpening { kind: OpeningKind::Door, .. } => "Add door",
             Self::AddOpening { kind: OpeningKind::Window, .. } => "Add window",
             Self::AddOpening { .. } => "Add opening",
+            Self::UpdateOpening { closed: Some(true), .. } => "Close door",
+            Self::UpdateOpening { closed: Some(false), .. } => "Open door",
             Self::UpdateOpening { .. } => "Change opening",
             Self::AddItem { .. } => "Place furniture",
             Self::UpdateItem { .. } => "Change furniture",
@@ -531,12 +536,23 @@ impl Project {
                     sill: sill.unwrap_or(ds),
                     flip_hinge: false,
                     flip_side: false,
+                    closed: false,
                 };
                 self.floors[f].check_opening(&opening)?;
                 self.floors[f].openings.push(opening);
                 return Ok(vec![id]);
             }
-            UpdateOpening { id, wall, offset, width, height, sill, flip_hinge, flip_side } => {
+            UpdateOpening {
+                id,
+                wall,
+                offset,
+                width,
+                height,
+                sill,
+                flip_hinge,
+                flip_side,
+                closed,
+            } => {
                 let (f, o) = self
                     .find("door or window", id, |f| f.openings.iter().position(|o| o.id == id))?;
                 let mut opening = self.floors[f].openings[o].clone();
@@ -555,6 +571,10 @@ impl Project {
                 set(&mut opening.sill, sill);
                 set(&mut opening.flip_hinge, flip_hinge);
                 set(&mut opening.flip_side, flip_side);
+                if closed.is_some() && opening.kind != OpeningKind::Door {
+                    return invalid("only doors can be closed and opened");
+                }
+                set(&mut opening.closed, closed);
                 self.floors[f].check_opening(&opening)?;
                 self.floors[f].openings[o] = opening;
             }
@@ -1184,6 +1204,7 @@ mod tests {
             sill: None,
             flip_hinge: None,
             flip_side: None,
+            closed: None,
         };
         let (wide, tall) = (update(Some(5000.), None), update(None, Some(3000.)));
         assert!(p.apply(&[wide]).is_err());
@@ -1196,6 +1217,38 @@ mod tests {
         let before = p.clone();
         assert!(p.apply(&[resize(room, Some(500.), None)]).is_err());
         assert_eq!(p, before);
+    }
+
+    #[test]
+    fn only_doors_close() {
+        let mut p = home();
+        let wall = |i: usize| p.floors[0].walls[i].id;
+        let window = AddOpening {
+            wall: wall(1),
+            kind: OpeningKind::Window,
+            offset: None,
+            width: None,
+            height: None,
+            sill: None,
+        };
+        let ids = p.apply(&[door(wall(0)), window]).unwrap();
+        let close = |id, closed| UpdateOpening {
+            id,
+            wall: None,
+            offset: None,
+            width: None,
+            height: None,
+            sill: None,
+            flip_hinge: None,
+            flip_side: None,
+            closed: Some(closed),
+        };
+        assert!(!p.floors[0].openings[0].closed, "new doors stand open");
+        p.apply(&[close(ids[0], true)]).unwrap();
+        assert!(p.floors[0].openings[0].closed);
+        p.apply(&[close(ids[0], false)]).unwrap();
+        assert!(!p.floors[0].openings[0].closed);
+        assert!(p.apply(&[close(ids[1], true)]).is_err());
     }
 
     #[test]

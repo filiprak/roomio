@@ -215,6 +215,7 @@ impl Workspace {
             sill,
             flip_hinge: None,
             flip_side: None,
+            closed: None,
         };
         let item = |name, size, rotation, elevation| Command::UpdateItem {
             id,
@@ -434,6 +435,25 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Closes an open door and opens a closed one. Returns whether it is a door.
+    pub(crate) fn swing_door(&mut self, id: Id, cx: &mut Context<Self>) -> bool {
+        let door = self.editor.floor().opening(id).filter(|o| o.kind == OpeningKind::Door);
+        let Some(closed) = door.map(|o| !o.closed) else { return false };
+        let command = Command::UpdateOpening {
+            id,
+            wall: None,
+            offset: None,
+            width: None,
+            height: None,
+            sill: None,
+            flip_hinge: None,
+            flip_side: None,
+            closed: Some(closed),
+        };
+        self.run(command, cx);
+        true
+    }
+
     fn opening_panel(&self, o: roomio_core::Opening, cx: &mut Context<Self>) -> AnyElement {
         let title = match o.kind {
             OpeningKind::Door => "Door",
@@ -449,7 +469,9 @@ impl Workspace {
             sill: None,
             flip_hinge: hinge.then_some(!o.flip_hinge),
             flip_side: side.then_some(!o.flip_side),
+            closed: None,
         };
+        let swing = if o.closed { "Open door" } else { "Close door" };
         div()
             .child(
                 Section::new(title)
@@ -458,7 +480,12 @@ impl Workspace {
                     .child(self.row("Above floor", Prop::OpeningSill, cx))
                     .child(self.row("From wall end", Prop::OpeningOffset, cx))
                     .when(o.kind == OpeningKind::Door, |s| {
-                        s.child(
+                        s.child(button("swing").label(swing).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.swing_door(o.id, cx);
+                            },
+                        )))
+                        .child(
                             div()
                                 .flex()
                                 .gap(space::S)

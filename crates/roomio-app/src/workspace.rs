@@ -826,7 +826,7 @@ impl Workspace {
         let drawing = self.editor.start.is_some();
         let help = match &self.editor.tool {
             Tool::Select if self.in_3d && self.viewport.is_walking() => {
-                "Walk with W A S D or the arrow keys, Q and E go down and up. Drag to look around. Shift is faster."
+                "Walk with W A S D or the arrow keys, Q and E go down and up. Drag to look around, click a door to open or close it. Shift is faster."
             }
             Tool::Select if self.in_3d => {
                 "Drag to turn, right-drag to move, scroll to zoom. Drag selected furniture."

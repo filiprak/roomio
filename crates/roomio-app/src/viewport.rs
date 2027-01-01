@@ -425,8 +425,14 @@ impl Workspace {
                         || f.room(*id).is_some()
                         || f.openings.iter().any(|o| o.id == *id)
                 };
-                self.editor.selection =
-                    self.viewport.pick(e.position).map(|(id, _)| id).filter(here);
+                let hit = self.viewport.pick(e.position).map(|(id, _)| id).filter(here);
+                self.editor.selection = hit;
+                // Someone who walks opens doors by hand.
+                if self.viewport.is_walking()
+                    && let Some(id) = hit
+                {
+                    self.swing_door(id, cx);
+                }
             }
             _ => {}
         }

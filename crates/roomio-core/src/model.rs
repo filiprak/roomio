@@ -108,6 +108,9 @@ pub struct Opening {
     /// Doors: swing to the other side of the wall.
     #[serde(default)]
     pub flip_side: bool,
+    /// Doors: the leaf is shut. They stand open unless told otherwise.
+    #[serde(default)]
+    pub closed: bool,
 }
 
 /// What the user decided about a room. Its shape is derived from the walls by

@@ -67,7 +67,11 @@ fn builds_and_furnishes_an_apartment() {
     let walls = f["rooms"][0]["walls"].as_array().unwrap();
     let right = walls.iter().find(|w| w["side"] == "right").unwrap()["id"].to_string();
     let top = walls.iter().find(|w| w["side"] == "top").unwrap()["id"].to_string();
-    h.ok(&["door", "@", "--wall", &right]);
+    let door = h.ok(&["door", "@", "--wall", &right])["created"][0]["id"].to_string();
+    h.ok(&["set-opening", "@", &door, "--closed", "true"]);
+    assert_eq!(h.floor()["openings"][0]["closed"], true);
+    h.ok(&["set-opening", "@", &door, "--closed", "false"]);
+    assert_eq!(h.floor()["openings"][0]["closed"], false);
     h.ok(&["window", "@", "--wall", &top, "--width", "1.5m"]);
     let item = h.ok(&["item", "add", "@", "sofa", "--at", "2m,1m", "--rotate", "-90"]);
     assert_eq!(item["created"][0]["kind"], "item");
