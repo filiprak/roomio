@@ -22,6 +22,7 @@ pub fn render(action: Action) -> Result<Output> {
         direction,
         down,
         exposure,
+        outlines,
         floor,
     } = action
     else {
@@ -78,6 +79,8 @@ pub fn render(action: Action) -> Result<Output> {
         roof: inside.is_some(),
         sky: inside.is_some(),
         exposure,
+        // As wide in proportion to a large picture as to a small one.
+        outlines: if outlines { (height as f32 / 600.0).max(1.25) } else { 0.0 },
         ..Default::default()
     };
     let frame = Renderer::new()?.render(&scene, &camera, &options)?;

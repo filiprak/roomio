@@ -145,6 +145,9 @@ pub enum Action {
         /// Brightness in photographic stops
         #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
         exposure: f32,
+        /// Draw lines along the edges of everything, to tell objects apart
+        #[arg(long)]
+        outlines: bool,
         /// Show floors up to this one (id or name); all if left out
         #[arg(long)]
         floor: Option<String>,
@@ -171,6 +174,9 @@ pub enum Action {
         /// Snap to the grid while drawing and dragging
         #[arg(long)]
         grid: Option<bool>,
+        /// Draw lines along the edges of everything in the 3D view
+        #[arg(long)]
+        outlines: Option<bool>,
     },
     /// Name, list and restore versions
     #[command(subcommand)]

@@ -19,11 +19,13 @@ pub struct Settings {
     pub theme: Theme,
     /// Drawing and dragging snap to the grid.
     pub grid: bool,
+    /// The 3D view has lines along the edges of everything.
+    pub outlines: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: Theme::Light, grid: true }
+        Self { theme: Theme::Light, grid: true, outlines: false }
     }
 }
 
@@ -101,10 +103,16 @@ mod tests {
         assert_eq!(file.load().unwrap(), Settings::default());
         file.update(|s| s.theme = Theme::Dark).unwrap();
         file.update(|s| s.grid = false).unwrap();
-        assert_eq!(file.load().unwrap(), Settings { theme: Theme::Dark, grid: false });
+        assert_eq!(
+            file.load().unwrap(),
+            Settings { theme: Theme::Dark, grid: false, outlines: false }
+        );
 
         std::fs::write(file.path(), r#"{"theme":"dark","later":1}"#).unwrap();
-        assert_eq!(file.load().unwrap(), Settings { theme: Theme::Dark, grid: true });
+        assert_eq!(
+            file.load().unwrap(),
+            Settings { theme: Theme::Dark, grid: true, outlines: false }
+        );
 
         std::fs::write(file.path(), "{").unwrap();
         assert!(matches!(file.load(), Err(SettingsError::Damaged(..))));

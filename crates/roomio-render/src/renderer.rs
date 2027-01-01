@@ -1,6 +1,7 @@
 //! The real-time renderer: one shadow map for the sun, a lit pass with
 //! multisampling, then tone mapping into a [`Frame`].
 
+use crate::outline::{self, LineVertex};
 use crate::{Camera, Frame, Gpu, OUTPUT_FORMAT, Target};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -43,6 +44,8 @@ pub struct Options {
     pub highlight: Option<Id>,
     /// Brightness in photographic stops.
     pub exposure: f32,
+    /// Width in pixels of lines along the edges of everything; 0 for none.
+    pub outlines: f32,
 }
 
 impl Default for Options {
@@ -55,6 +58,7 @@ impl Default for Options {
             backdrop: [0.90, 0.92, 0.92],
             highlight: None,
             exposure: 0.0,
+            outlines: 0.0,
         }
     }
 }
@@ -73,6 +77,7 @@ struct Globals {
     backdrop: Vec4,
     above: Vec4,
     below: Vec4,
+    lines: Vec4,
 }
 
 #[repr(C)]
@@ -88,6 +93,14 @@ struct Instance {
 struct GpuMesh {
     /// Keeps the address, which is the cache key, from being reused.
     _source: Arc<Mesh>,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+    /// Made when first needed, as not everyone wants to see them.
+    lines: Option<Lines>,
+}
+
+struct Lines {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
@@ -112,6 +125,7 @@ pub struct Renderer {
     glass: wgpu::RenderPipeline,
     backdrop: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
+    line: wgpu::RenderPipeline,
     develop: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     exposure: wgpu::Buffer,
@@ -209,10 +223,18 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attributes,
         })];
+        let line_attributes = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Snorm16x4, 3 => Snorm16x4
+        ];
+        let line_vertices = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<LineVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &line_attributes,
+        })];
         let pass = |label: &str,
                     layout: &wgpu::PipelineLayout,
                     (vs, fs): (&str, Option<&str>),
-                    buffers: bool,
+                    buffers: &[Option<wgpu::VertexBufferLayout>],
                     cull: Option<wgpu::Face>,
                     depth: wgpu::DepthStencilState,
                     samples: u32| {
@@ -223,7 +245,7 @@ impl Renderer {
                     module: &shader,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
-                    buffers: if buffers { &vertices } else { &[] },
+                    buffers,
                 },
                 primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
                 depth_stencil: Some(depth),
@@ -251,7 +273,7 @@ impl Renderer {
             "solid",
             &lit,
             ("vs_main", Some("fs_main")),
-            true,
+            &vertices,
             back,
             depth(true, GreaterEqual, DEPTH),
             SAMPLES,
@@ -260,7 +282,7 @@ impl Renderer {
             "glass",
             &lit,
             ("vs_main", Some("fs_glass")),
-            true,
+            &vertices,
             back,
             depth(false, GreaterEqual, DEPTH),
             SAMPLES,
@@ -269,7 +291,7 @@ impl Renderer {
             "backdrop",
             &lit,
             ("vs_screen", Some("fs_backdrop")),
-            false,
+            &[],
             None,
             depth(false, Always, DEPTH),
             SAMPLES,
@@ -278,10 +300,19 @@ impl Renderer {
             "shadow",
             &pipeline_layout(&[Some(&scene_layout)]),
             ("vs_shadow", None),
-            true,
+            &vertices,
             None,
             depth(true, LessEqual, SHADOW),
             1,
+        );
+        let line = pass(
+            "line",
+            &lit,
+            ("vs_line", Some("fs_line")),
+            &line_vertices,
+            None,
+            depth(false, GreaterEqual, DEPTH),
+            SAMPLES,
         );
         let develop = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("develop"),
@@ -340,6 +371,7 @@ impl Renderer {
             glass,
             backdrop,
             shadow,
+            line,
             develop,
             globals,
             exposure,
@@ -360,7 +392,7 @@ impl Renderer {
 
     /// Takes a picture. Blocks until it is finished.
     pub fn render(&mut self, scene: &Scene, camera: &Camera, o: &Options) -> Result<Frame> {
-        self.upload(scene);
+        self.upload(scene, o.outlines > 0.0);
         self.resize(o.width, o.height);
         let targets = self.targets.as_ref().expect("made by resize");
         let (d, queue) = (&self.gpu.device, &self.gpu.queue);
@@ -420,7 +452,15 @@ impl Renderer {
         queue.write_buffer(
             &self.globals,
             0,
-            bytemuck::bytes_of(&globals(scene, camera, view_proj, o)),
+            bytemuck::bytes_of(&Globals {
+                lines: Vec4::new(
+                    targets.output.width as f32,
+                    targets.output.height as f32,
+                    o.outlines,
+                    0.0,
+                ),
+                ..globals(scene, camera, view_proj, o)
+            }),
         );
         let exposure = Vec4::splat(2f32.powf(o.exposure));
         queue.write_buffer(&self.exposure, 0, bytemuck::bytes_of(&exposure));
@@ -473,6 +513,16 @@ impl Renderer {
             draw(&mut pass, 0..first_clear, true);
             pass.set_pipeline(&self.glass);
             draw(&mut pass, first_clear..draws.len() as u32, true);
+            if o.outlines > 0.0 {
+                pass.set_pipeline(&self.line);
+                for (i, x) in (0..).zip(&draws) {
+                    let mesh = self.meshes.get(&address(&x.mesh));
+                    let Some(lines) = mesh.and_then(|m| m.lines.as_ref()) else { continue };
+                    pass.set_vertex_buffer(0, lines.vertices.slice(..));
+                    pass.set_index_buffer(lines.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..lines.count, 0, i..i + 1);
+                }
+            }
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -493,7 +543,7 @@ impl Renderer {
     }
 
     /// Copies new meshes and pictures to the GPU and frees unused ones.
-    fn upload(&mut self, scene: &Scene) {
+    fn upload(&mut self, scene: &Scene, outlines: bool) {
         let d = &self.gpu.device;
         let used: std::collections::HashSet<usize> = scene
             .draws
@@ -507,7 +557,14 @@ impl Renderer {
         self.meshes.retain(|k, _| used.contains(k));
         self.pictures.retain(|k, _| *k == WHITE || used.contains(k));
         for x in &scene.draws {
-            self.meshes.entry(address(&x.mesh)).or_insert_with(|| {
+            let buffer = |contents: &[u8], usage| {
+                d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("mesh"),
+                    contents,
+                    usage,
+                })
+            };
+            let mesh = self.meshes.entry(address(&x.mesh)).or_insert_with(|| {
                 let m = &x.mesh;
                 let vertices: Vec<[f32; 8]> = (0..m.positions.len())
                     .map(|i| {
@@ -516,20 +573,26 @@ impl Renderer {
                         [a, b, c, d, e, f, g, h]
                     })
                     .collect();
-                let buffer = |contents, usage| {
-                    d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("mesh"),
-                        contents,
-                        usage,
-                    })
-                };
                 GpuMesh {
                     _source: m.clone(),
                     vertices: buffer(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
                     indices: buffer(bytemuck::cast_slice(&m.indices), wgpu::BufferUsages::INDEX),
                     count: m.indices.len() as u32,
+                    lines: None,
                 }
             });
+            if outlines && mesh.lines.is_none() {
+                let vertices = outline::lines(&x.mesh);
+                let indices: Vec<u32> = (0..vertices.len() as u32)
+                    .step_by(4)
+                    .flat_map(|i| [i, i + 1, i + 2, i + 2, i + 1, i + 3])
+                    .collect();
+                mesh.lines = Some(Lines {
+                    vertices: buffer(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
+                    indices: buffer(bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
+                    count: indices.len() as u32,
+                });
+            }
         }
         let pictures = scene.draws.iter().filter_map(|x| x.surface.picture.as_ref());
         for source in std::iter::once(None).chain(pictures.map(Some)) {
@@ -693,6 +756,7 @@ fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, o: &Options) -> Glob
         backdrop: Vec3::from(o.backdrop).extend(o.sky as u32 as f32),
         above: above.extend(0.0),
         below: below.extend(0.0),
+        lines: Vec4::ZERO,
     }
 }
 

@@ -3,6 +3,7 @@
 
 mod camera;
 mod gpu;
+mod outline;
 mod renderer;
 
 pub use camera::{Camera, Orbit};

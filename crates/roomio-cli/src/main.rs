@@ -243,14 +243,14 @@ fn run(action: Action) -> Result<Output> {
         Action::Render { .. } => picture::render(action),
         Action::Undo { file, steps } => step(&file, steps, "Undone", Store::undo),
         Action::Redo { file, steps } => step(&file, steps, "Redone", Store::redo),
-        Action::Settings { theme, grid } => settings(theme, grid),
+        Action::Settings { theme, grid, outlines } => settings(theme, grid, outlines),
         Action::Version(action) => version(action),
     }
 }
 
-fn settings(theme: Option<Theme>, grid: Option<bool>) -> Result<Output> {
+fn settings(theme: Option<Theme>, grid: Option<bool>, outlines: Option<bool>) -> Result<Output> {
     let file = SettingsFile::user();
-    let settings = if theme.is_none() && grid.is_none() {
+    let settings = if theme.is_none() && grid.is_none() && outlines.is_none() {
         file.load()?
     } else {
         file.update(|s| {
@@ -261,6 +261,7 @@ fn settings(theme: Option<Theme>, grid: Option<bool>) -> Result<Output> {
                 };
             }
             s.grid = grid.unwrap_or(s.grid);
+            s.outlines = outlines.unwrap_or(s.outlines);
         })?
     };
     say(text::settings(&settings), serde_json::to_value(&settings)?)

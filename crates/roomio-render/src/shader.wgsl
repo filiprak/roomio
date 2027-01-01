@@ -13,6 +13,8 @@ struct Globals {
     // Light arriving from above and below where the sun does not reach
     above: vec4f,
     below: vec4f,
+    // Picture size, line width, all in pixels
+    lines: vec4f,
 }
 
 struct Instance {
@@ -161,6 +163,64 @@ fn fs_glass(in: Varying) -> @location(0) vec4f {
     let mirror = fresnel(abs(dot(n, v)), vec3f(0.04)).x;
     let alpha = clamp(inst.color.a * texel.a + mirror, 0.0, 1.0);
     return vec4f(shade(in, inst.color.rgb * texel.rgb) * inst.color.a + surroundings(reflect(-v, n), 0.1) * mirror, alpha);
+}
+
+struct Line {
+    @location(0) a: vec3f,
+    @location(1) b: vec3f,
+    // Where the faces on both sides look; w: 0 if only the silhouette shows
+    @location(2) n1: vec4f,
+    @location(3) n2: vec4f,
+}
+
+struct LineVarying {
+    @builtin(position) clip: vec4f,
+    @location(0) @interpolate(flat) color: vec3f,
+}
+
+/// An edge of an object as a rectangle that is equally wide at any distance.
+@vertex
+fn vs_line(l: Line, @builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> LineVarying {
+    let inst = instances[i];
+    var out: LineVarying;
+    out.color = mix(vec3f(0.015), vec3f(1.0, 0.45, 0.0), inst.params.w);
+
+    let world = inst.model * vec4f(l.a, 1.0);
+    let to_eye = g.eye.xyz - world.xyz;
+    let front1 = dot((inst.normal * vec4f(l.n1.xyz, 0.0)).xyz, to_eye) > 0.0;
+    let front2 = dot((inst.normal * vec4f(l.n2.xyz, 0.0)).xyz, to_eye) > 0.0;
+    let shows = select(front1 != front2, front1 || front2, l.n1.w > 0.5);
+
+    // Cut off what is behind the eye, where projecting goes wrong.
+    let p = g.view_proj * world;
+    let q = g.view_proj * inst.model * vec4f(l.b, 1.0);
+    let near = 0.05;
+    if !shows || max(p.w, q.w) <= near {
+        out.clip = vec4f(0.0, 0.0, -1.0, 1.0);
+        return out;
+    }
+    let a = select(p, mix(p, q, (near - p.w) / (q.w - p.w)), p.w < near);
+    let b = select(q, mix(q, p, (near - q.w) / (p.w - q.w)), q.w < near);
+
+    let along = (b.xy / b.w - a.xy / a.w) * g.lines.xy;
+    let way = select(vec2f(1.0, 0.0), normalize(along), length(along) > 1e-4);
+    // Corners 0 and 1 are at the start, 2 and 3 at the end.
+    let at_end = v % 4u >= 2u;
+    let side = f32(v % 2u) * 2.0 - 1.0;
+    // A little longer than the edge, so that lines meet at corners.
+    let forward = select(-0.5, 0.5, at_end);
+    let offset = (vec2f(-way.y, way.x) * side + way * forward) * g.lines.z / g.lines.xy;
+    var clip = select(a, b, at_end);
+    clip = vec4f(clip.xy + offset * clip.w, clip.zw);
+    // Just in front of its faces: 3 mm at 10 m, or hidden lines shine through.
+    clip.z *= 1.0003;
+    out.clip = clip;
+    return out;
+}
+
+@fragment
+fn fs_line(in: LineVarying) -> @location(0) vec4f {
+    return vec4f(in.color, 1.0);
 }
 
 struct Screen {

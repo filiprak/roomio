@@ -17,9 +17,12 @@ use std::time::Duration;
 /// Where "Set scale" is when nothing is selected.
 const SCALE_BUTTON: (f32, f32) = (1050.0, 418.0);
 
+/// Left of the cameras in the 3D view.
+const OUTLINES_BUTTON: (f32, f32) = (850.0, 72.0);
+
 /// In the settings dialog.
 const DARK_BUTTON: (f32, f32) = (760.0, 178.0);
-const IMPERIAL_BUTTON: (f32, f32) = (760.0, 294.0);
+const IMPERIAL_BUTTON: (f32, f32) = (760.0, 322.0);
 
 struct App {
     off: Offscreen,
@@ -243,6 +246,33 @@ fn works_in_3d() {
 }
 
 #[test]
+fn outlines_can_be_switched_on_and_stay_on() {
+    let mut app = App::start(include_str!("../../../examples/apartment.json"));
+    app.keys("3");
+    // Counts dark pixels where the model is, away from panels and buttons.
+    let dark = |app: &mut App| {
+        let image = app.settle();
+        let (w, h) = image.dimensions();
+        let middle = image
+            .enumerate_pixels()
+            .filter(|(x, y, _)| (w / 5..w * 7 / 10).contains(x) && (h / 5..h * 4 / 5).contains(y));
+        middle.filter(|(.., p)| p.0[..3].iter().all(|v| *v < 60)).count()
+    };
+    let plain = dark(&mut app);
+    app.keys("e");
+    let lined = dark(&mut app);
+    app.shot("outlines");
+    assert!(lined > plain + 2000, "{plain} dark pixels became {lined}");
+    assert!(app.settings().load().unwrap().outlines);
+
+    let mut app = app.restart();
+    app.keys("3");
+    assert!(dark(&mut app) > plain + 2000, "still there after a restart");
+    app.click(OUTLINES_BUTTON.0, OUTLINES_BUTTON.1);
+    assert!(!app.settings().load().unwrap().outlines, "the button switches them off");
+}
+
+#[test]
 fn shows_imports_and_scales_a_plan_image() {
     let assets = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../roomio-io/assets"));
     let mut app = App::prepared("[]", |store| {
@@ -302,7 +332,7 @@ fn settings_survive_a_restart() {
 
     // The keyboard is back with the plan.
     app.keys("g");
-    let saved = Settings { theme: Theme::Dark, grid: false };
+    let saved = Settings { theme: Theme::Dark, grid: false, outlines: false };
     assert_eq!(app.settings().load().unwrap(), saved);
 
     let mut app = app.restart();

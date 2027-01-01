@@ -13,7 +13,7 @@ use gpui::{
 use roomio_core::{Id, Layout, Project, Pt, pt};
 use roomio_io::Scene;
 use roomio_render::{Camera, Options, Orbit};
-use roomio_ui::{Segmented, hint, palette, space};
+use roomio_ui::{IconName, Segmented, ToolButton, hint, palette, space};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -24,6 +24,8 @@ const WALK_SPEED: f32 = 2.0;
 const TURN_SPEED: f32 = 1.6;
 /// Pointer travel in pixels that still counts as a click.
 const CLICK: f32 = 4.0;
+/// Width of the lines along edges, in pixels of the interface.
+const OUTLINE: f32 = 1.25;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
@@ -231,6 +233,7 @@ impl Workspace {
                 backdrop: backdrop(palette(cx).paper),
                 highlight: self.editor.selection,
                 exposure: 0.0,
+                outlines: if self.settings.outlines { OUTLINE * scale } else { 0.0 },
             },
         };
         if self.viewport.asked.as_ref() != Some(&job)
@@ -436,6 +439,14 @@ impl Workspace {
                 })
             }
         });
+        let outlines = ToolButton::new("outlines", IconName::Box, "Outlines")
+            .shortcut("E")
+            .active(self.settings.outlines)
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.change_settings(|s| s.outlines = !s.outlines, window, cx);
+            }));
+        let floating = || div().occlude().rounded(roomio_ui::chrome::RADIUS).bg(p.surface);
         div()
             .id("model")
             .relative()
@@ -486,9 +497,17 @@ impl Workspace {
                 .absolute()
                 .size_full(),
             )
-            .child(div().absolute().top(space::M).right(space::M).child(
-                div().occlude().rounded(roomio_ui::chrome::RADIUS).bg(p.surface).child(cameras),
-            ))
+            .child(
+                div()
+                    .absolute()
+                    .top(space::M)
+                    .right(space::M)
+                    .flex()
+                    .items_center()
+                    .gap(space::S)
+                    .child(floating().child(outlines))
+                    .child(floating().child(cameras)),
+            )
             .when_some(self.viewport.problem.clone(), |d, problem| {
                 d.child(
                     div()

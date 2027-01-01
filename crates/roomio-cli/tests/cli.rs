@@ -183,6 +183,12 @@ fn renders_a_picture() {
         assert_eq!(image.dimensions(), (320, 200));
         let first = image.get_pixel(0, 0);
         assert!(image.pixels().any(|p| p != first), "the picture is not empty");
+
+        home.ok(&[&["render", "@", out, "--size", "320x200", "--outlines"], view].concat());
+        let lined = image::open(out).unwrap().into_rgb8();
+        let darker =
+            image.pixels().zip(lined.pixels()).filter(|(a, b)| a.0[1].saturating_sub(b.0[1]) > 40);
+        assert!(darker.count() > 100, "there are lines along the edges");
     }
 }
 
@@ -199,8 +205,9 @@ fn remembers_settings() {
         assert!(out.status.success());
         serde_json::from_slice(&out.stdout).unwrap()
     };
-    assert_eq!(run(&[]), serde_json::json!({ "theme": "light", "grid": true }));
+    assert_eq!(run(&[]), serde_json::json!({ "theme": "light", "grid": true, "outlines": false }));
     run(&["--theme", "dark"]);
     run(&["--grid", "false"]);
-    assert_eq!(run(&[]), serde_json::json!({ "theme": "dark", "grid": false }));
+    run(&["--outlines", "true"]);
+    assert_eq!(run(&[]), serde_json::json!({ "theme": "dark", "grid": false, "outlines": true }));
 }
