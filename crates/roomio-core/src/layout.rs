@@ -320,18 +320,21 @@ fn corner(node: Pt, h: (Pt, f64, f64), g: (Pt, f64, f64)) -> (Pt, Pt) {
     let inner = (x - node).dot(h.0) > 0.0;
     // Inside an acute corner the sides meet far from the node, which is right as
     // long as the walls reach that far. Outside it is a spike, cut it off.
-    let limit = if inner { h.2.min(g.2).hypot(h.1) } else { 3.0 * h.1.max(g.1) };
+    // Square corners always meet, also on the short step between offset walls.
+    let limit =
+        if inner { h.2.min(g.2).hypot(h.1).max(h.1.hypot(g.1) + EPS) } else { 3.0 * h.1.max(g.1) };
     if x.dist(node) <= limit { (x, x) } else { (left, right) }
 }
 
-/// Drops points in the middle of straight runs.
+/// Drops points in the middle of straight runs, and where the line doubles back
+/// on itself, as it does where a wall covers a step between two others.
 fn simplify(ring: Vec<Pt>) -> Vec<Pt> {
     let n = ring.len();
     let keep: Vec<Pt> = (0..n)
         .filter(|&i| {
             let (p, q, r) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
             let (d, e) = ((q - p).unit(), (r - q).unit());
-            d.cross(e).abs() > 1e-5 || d.dot(e) < 0.0
+            d.cross(e).abs() > 1e-5
         })
         .map(|i| ring[i])
         .collect();
@@ -445,6 +448,26 @@ mod tests {
         ]));
         // Right triangle: inradius 1000 shrinks by 50, so area scales by 0.95².
         assert_eq!(areas(&l), [5.42]);
+    }
+
+    #[test]
+    fn walls_a_little_out_of_line_join_squarely() {
+        let mut list = BOX.to_vec();
+        // The upper half of the dividing wall is thicker; its left side is flush.
+        list.extend([
+            (1500., 0., 1500., 1500.),
+            (1480., 1500., 1480., 3000.),
+            (1480., 1500., 1500., 1500.),
+            (1500., 1500., 4000., 1500.),
+        ]);
+        let mut walls = walls(&list);
+        walls[4].thickness = 120.0;
+        walls[5].thickness = 80.0;
+        let l = Layout::of_walls(&walls);
+        assert_eq!(l.rooms.len(), 3);
+        assert!(l.rooms.iter().all(RoomShape::is_rectangle));
+        assert!(l.rooms.iter().all(|r| r.outline.len() == 4));
+        assert_eq!(areas(&l), [3.35, 3.4, 4.03]);
     }
 
     #[test]
