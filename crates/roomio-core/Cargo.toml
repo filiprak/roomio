@@ -10,6 +10,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 earcutr = "0.5"
+schemars = "1"
 
 [lints]
 workspace = true

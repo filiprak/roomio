@@ -6,10 +6,12 @@ mod command;
 pub mod geom;
 pub mod layout;
 mod model;
+mod report;
 pub mod units;
 
 pub use command::{Command, CommandError, WALL_THICKNESS};
 pub use geom::{Pt, pt};
-pub use layout::Layout;
+pub use layout::{Layout, RoomShape};
 pub use model::*;
+pub use report::Report;
 pub use units::UnitSystem;

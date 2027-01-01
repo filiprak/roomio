@@ -1,6 +1,7 @@
 //! The project document. Plain data: all edits go through [`crate::Command`].
 
 use crate::{geom::Pt, units::UnitSystem};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -77,7 +78,7 @@ impl Wall {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OpeningKind {
     Door,
@@ -150,7 +151,7 @@ impl Item {
 }
 
 /// A furniture model that can be placed any number of times.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Model {
     pub key: String,
     pub name: String,
@@ -161,7 +162,7 @@ pub struct Model {
     pub asset: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Material {
     pub key: String,
     pub name: String,
@@ -221,7 +222,7 @@ impl Default for Sun {
 }
 
 /// An image of an existing plan to trace over.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Underlay {
     pub asset: String,
     /// Pixel dimensions of the image.

@@ -1,5 +1,6 @@
 //! Small 2D geometry kit. Coordinates are millimetres, x right, y down.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Neg, Sub};
 
@@ -7,7 +8,7 @@ use std::ops::{Add, Mul, Neg, Sub};
 pub const EPS: f64 = 1.0;
 
 /// A point or vector. Serialises as `[x, y]`.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(from = "[f64; 2]", into = "[f64; 2]")]
 pub struct Pt {
     pub x: f64,

@@ -8,11 +8,12 @@ use crate::geom::{self, EPS, Pt, pt, tidy};
 use crate::layout::Layout;
 use crate::model::*;
 use crate::units::UnitSystem;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// `floor` may always be left out to mean the ground floor. Optional fields of
 /// `update_*` commands keep their value when left out.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     SetProject {

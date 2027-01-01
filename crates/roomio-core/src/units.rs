@@ -3,12 +3,13 @@
 //! Every length in Roomio is stored in millimetres. Units only exist at the
 //! edges: what the user reads, and what the user types.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 const MM_PER_INCH: f64 = 25.4;
 const MM_PER_FOOT: f64 = 304.8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UnitSystem {
     #[default]

@@ -1,0 +1,391 @@
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use roomio_core::Id;
+use std::path::PathBuf;
+
+/// Design interiors from the command line.
+///
+/// Every edit is saved at once and can be undone. If the project is open in the
+/// app, changes show up there immediately.
+///
+/// Lengths accept units: 3.5m, 350cm, 3500mm, 11'6", 138in. A bare number means
+/// centimetres, or inches in imperial projects. Points are written x,y; x grows
+/// to the right and y grows down the plan. JSON always uses millimetres.
+#[derive(Parser)]
+#[command(name = "roomio", version, max_term_width = 100)]
+pub struct Cli {
+    /// Print results and errors as JSON
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub action: Action,
+}
+
+#[derive(Subcommand)]
+pub enum Action {
+    /// Create a project file
+    New {
+        file: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        /// Use feet and inches instead of metres
+        #[arg(long)]
+        imperial: bool,
+        /// Ceiling height of the ground floor
+        #[arg(long)]
+        height: Option<String>,
+    },
+    /// Show rooms, walls, openings and furniture with their ids
+    Show { file: PathBuf },
+    /// Run a batch of commands from a JSON file as one undo step ("-" reads stdin)
+    Apply {
+        file: PathBuf,
+        #[arg(default_value = "-")]
+        script: PathBuf,
+    },
+    /// Print the JSON schema of the commands that `apply` accepts
+    Schema,
+    /// Change project name, units or facade material
+    Set {
+        file: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        units: Option<Units>,
+        #[arg(long)]
+        facade: Option<String>,
+    },
+    /// Add or change floors (storeys)
+    #[command(subcommand)]
+    Floor(FloorAction),
+    /// Draw, resize and restyle rooms
+    #[command(subcommand)]
+    Room(RoomAction),
+    /// Draw and change single walls
+    #[command(subcommand)]
+    Wall(WallAction),
+    /// Put a door in a wall
+    Door(OpeningArgs),
+    /// Put a window in a wall
+    Window(OpeningArgs),
+    /// Cut an empty opening in a wall
+    Opening(OpeningArgs),
+    /// Change a door, window or opening
+    SetOpening {
+        file: PathBuf,
+        id: Id,
+        /// Move to another wall
+        #[arg(long)]
+        wall: Option<Id>,
+        #[command(flatten)]
+        size: OpeningSize,
+        /// Doors: put the hinge on the other end
+        #[arg(long)]
+        flip_hinge: Option<bool>,
+        /// Doors: open to the other side of the wall
+        #[arg(long)]
+        flip_side: Option<bool>,
+    },
+    /// Place and change furniture
+    #[command(subcommand)]
+    Item(ItemAction),
+    /// Delete objects of any kind by id
+    Rm {
+        file: PathBuf,
+        #[arg(required = true)]
+        ids: Vec<Id>,
+    },
+    /// List furniture models
+    Models { file: PathBuf },
+    /// List and define materials
+    #[command(subcommand)]
+    Material(MaterialAction),
+    /// Set the direction of the sunlight
+    Sun {
+        file: PathBuf,
+        /// Degrees clockwise from the top of the plan
+        #[arg(long, allow_negative_numbers = true)]
+        azimuth: Option<f64>,
+        /// Degrees above the horizon
+        #[arg(long, allow_negative_numbers = true)]
+        altitude: Option<f64>,
+    },
+    /// Undo the last edit
+    Undo {
+        file: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        steps: usize,
+    },
+    /// Redo what was undone
+    Redo {
+        file: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        steps: usize,
+    },
+    /// Name, list and restore versions
+    #[command(subcommand)]
+    Version(VersionAction),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Units {
+    Metric,
+    Imperial,
+}
+
+#[derive(Subcommand)]
+pub enum FloorAction {
+    /// Add a floor on top
+    Add {
+        file: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        /// Ceiling height
+        #[arg(long)]
+        height: Option<String>,
+    },
+    /// Change a floor's name or ceiling height
+    Set {
+        file: PathBuf,
+        /// Id or name
+        floor: String,
+        #[arg(long)]
+        name: Option<String>,
+        /// Ceiling height
+        #[arg(long)]
+        height: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum RoomAction {
+    /// Draw a room; walls that already exist are shared
+    ///
+    /// Give --at and --size for a rectangle or --points for any other shape.
+    /// Both describe the clear inside, unless --centerline is given.
+    Add {
+        file: PathBuf,
+        /// Top left inside corner
+        #[arg(long, allow_hyphen_values = true, default_value = "0,0")]
+        at: String,
+        /// Width and depth, e.g. 4m,3.2m
+        #[arg(long, conflicts_with = "points", required_unless_present = "points")]
+        size: Option<String>,
+        /// Corners in order, e.g. 0,0 400,0 400,300 0,300
+        #[arg(long, num_args = 3.., allow_hyphen_values = true)]
+        points: Vec<String>,
+        /// Measure to the middle of the walls, which makes neighbours line up
+        #[arg(long)]
+        centerline: bool,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        thickness: Option<String>,
+        #[command(flatten)]
+        floor: OnFloor,
+    },
+    /// Rename or restyle a room
+    Set {
+        file: PathBuf,
+        /// Id or name
+        room: String,
+        #[arg(long)]
+        name: Option<String>,
+        /// Floor material
+        #[arg(long)]
+        floor: Option<String>,
+        /// Wall material
+        #[arg(long)]
+        walls: Option<String>,
+        /// Ceiling material
+        #[arg(long)]
+        ceiling: Option<String>,
+    },
+    /// Set the inside width and depth by moving the right and bottom walls
+    Resize {
+        file: PathBuf,
+        /// Id or name
+        room: String,
+        #[arg(long)]
+        width: Option<String>,
+        #[arg(long)]
+        depth: Option<String>,
+    },
+    /// Move a room with everything in it
+    Move {
+        file: PathBuf,
+        /// Id or name
+        room: String,
+        /// Distance, e.g. 1m,0
+        #[arg(long, allow_hyphen_values = true)]
+        by: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum WallAction {
+    /// Draw a wall between two points on its centre line
+    Add {
+        file: PathBuf,
+        #[arg(long, allow_hyphen_values = true)]
+        from: String,
+        #[arg(long, allow_hyphen_values = true)]
+        to: String,
+        #[arg(long)]
+        thickness: Option<String>,
+        /// Lower than the ceiling
+        #[arg(long)]
+        height: Option<String>,
+        #[command(flatten)]
+        floor: OnFloor,
+    },
+    /// Change a wall
+    Set {
+        file: PathBuf,
+        id: Id,
+        #[arg(long)]
+        thickness: Option<String>,
+        /// 0 makes it reach the ceiling
+        #[arg(long)]
+        height: Option<String>,
+        #[arg(long)]
+        length: Option<String>,
+    },
+    /// Move a wall; connected walls follow
+    Move {
+        file: PathBuf,
+        id: Id,
+        #[arg(long, allow_hyphen_values = true)]
+        by: String,
+    },
+    /// Move a corner where walls meet
+    Corner {
+        file: PathBuf,
+        #[arg(long, allow_hyphen_values = true)]
+        from: String,
+        #[arg(long, allow_hyphen_values = true)]
+        to: String,
+        #[command(flatten)]
+        floor: OnFloor,
+    },
+    /// Cut a wall in two, to make a new corner
+    Split {
+        file: PathBuf,
+        id: Id,
+        #[arg(long, allow_hyphen_values = true)]
+        at: String,
+    },
+}
+
+#[derive(Args)]
+pub struct OnFloor {
+    /// Id or name of the floor; the ground floor if left out
+    #[arg(long)]
+    pub floor: Option<String>,
+}
+
+#[derive(Args)]
+pub struct OpeningArgs {
+    pub file: PathBuf,
+    /// Id of the wall
+    #[arg(long)]
+    pub wall: Id,
+    #[command(flatten)]
+    pub size: OpeningSize,
+}
+
+#[derive(Args)]
+pub struct OpeningSize {
+    /// Distance of the centre from the start of the wall (the middle if left out)
+    #[arg(long)]
+    pub offset: Option<String>,
+    #[arg(long)]
+    pub width: Option<String>,
+    #[arg(long)]
+    pub height: Option<String>,
+    /// Height of the bottom edge above the floor
+    #[arg(long)]
+    pub sill: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum ItemAction {
+    /// Place a model, see `roomio models`
+    Add {
+        file: PathBuf,
+        model: String,
+        /// Centre of the footprint
+        #[arg(long, allow_hyphen_values = true)]
+        at: String,
+        #[command(flatten)]
+        look: ItemLook,
+        #[command(flatten)]
+        floor: OnFloor,
+    },
+    /// Change a placed item
+    Set {
+        file: PathBuf,
+        id: Id,
+        #[arg(long, allow_hyphen_values = true)]
+        at: Option<String>,
+        #[command(flatten)]
+        look: ItemLook,
+    },
+}
+
+#[derive(Args)]
+pub struct ItemLook {
+    /// Degrees, clockwise
+    #[arg(long, allow_negative_numbers = true)]
+    pub rotate: Option<f64>,
+    /// Width, depth and height, e.g. 2m,90cm,80cm
+    #[arg(long)]
+    pub size: Option<String>,
+    /// Height of the base above the floor
+    #[arg(long)]
+    pub elevation: Option<String>,
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Replace the model's own materials ("" brings them back)
+    #[arg(long)]
+    pub material: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum MaterialAction {
+    /// List all materials
+    List { file: PathBuf },
+    /// Define a plain material, or redefine one of the project's own
+    Add {
+        file: PathBuf,
+        /// Short name used by other commands, e.g. paint-rose
+        key: String,
+        /// #rrggbb
+        #[arg(long)]
+        color: String,
+        #[arg(long)]
+        name: Option<String>,
+        /// 0 is a mirror, 1 is chalk
+        #[arg(long, default_value_t = 0.8)]
+        roughness: f64,
+        #[arg(long, default_value_t = 0.0)]
+        metallic: f64,
+    },
+    /// Remove one of the project's own materials
+    Rm { file: PathBuf, key: String },
+}
+
+#[derive(Subcommand)]
+pub enum VersionAction {
+    /// Mark the current state as a named version
+    Save { file: PathBuf, name: String },
+    /// List versions, or the whole edit history with --all
+    List {
+        file: PathBuf,
+        #[arg(long)]
+        all: bool,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Go back to a version by its number or name; this can be undone
+    Restore { file: PathBuf, version: String },
+}
