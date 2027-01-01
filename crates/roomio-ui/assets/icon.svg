@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- A room cut open: the plan's door symbol on the floor, the walls raised from it. -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#20262B"/>
+  <path d="M256 236 403 321 256 406 109 321Z" fill="#F4C21F"/>
+  <path d="M256 106 109 191V321L256 236Z" fill="#F3F5F4"/>
+  <path d="M256 106 403 191V321L256 236Z" fill="#C3CBCB"/>
+  <path d="M297 159.500 362 197V249L297 211.500Z" fill="#20262B"/>
+  <path d="M204.500 173.500 145.500 207.500V300L204.500 266Z" fill="#20262B"/>
+  <path d="M204.500 266 263.500 300C231 318.500 178 318.500 145.500 300" fill="none" stroke="#20262B" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

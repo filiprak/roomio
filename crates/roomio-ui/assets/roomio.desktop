@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Roomio
+GenericName=Interior Design
+Comment=Plan an apartment in 2D and walk through it in 3D
+Exec=roomio-app %f
+Icon=roomio
+Terminal=false
+Categories=Graphics;Engineering;
+StartupWMClass=roomio
