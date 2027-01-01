@@ -32,7 +32,32 @@ fn prepare(@builtin(global_invocation_id) id: vec3u) {
     let mean = brightness(light);
     // A few samples can agree by chance, so never be quite sure of them.
     let floor_ = mean * mean * 0.5 / (samples * samples);
-    let variance = max(light_sum[i].w / samples - mean * mean, 0.0) / samples;
+    var variance = max(light_sum[i].w / samples - mean * mean, 0.0) / samples;
+    // A few samples say little about their spread; neighbours on the same
+    // surface help. Else a spot that missed all light would look certain.
+    if samples < 32.0 {
+        let n = shape[i].xyz;
+        let at = color_sum[i].xyz;
+        let reach = bitcast<f32>(spacing.y) * 6.0;
+        var sums = vec3f(0.0);
+        for (var y = -3; y <= 3; y++) {
+            for (var x = -3; x <= 3; x++) {
+                let q = p + vec2i(x, y);
+                if !inside(q) {
+                    continue;
+                }
+                let j = index(q);
+                let way = color_sum[j].xyz - at;
+                if shape[j].w == 0.0 || color_sum[j].w > samples * 0.5
+                    || dot(n, shape[j].xyz) < 0.9 || dot(way, way) > reach * reach {
+                    continue;
+                }
+                sums += vec3f(brightness(light_sum[j].rgb), light_sum[j].w, samples);
+            }
+        }
+        let m = sums.x / sums.z;
+        variance = max(variance, (sums.y / sums.z - m * m) / samples);
+    }
     after[i] = vec4f(light, max(variance, floor_));
 }
 
