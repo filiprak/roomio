@@ -236,7 +236,8 @@ impl Workspace {
                 roof: walking,
                 sky: walking,
                 backdrop: backdrop(palette(cx).paper),
-                highlight: self.editor.selection,
+                // Inside, one wants to see the home as it is.
+                highlight: self.editor.selection.filter(|_| !walking),
                 exposure: 0.0,
                 outlines: if self.settings.outlines { OUTLINE * scale } else { 0.0 },
                 lit: self.settings.realistic,
