@@ -31,6 +31,7 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
   time of day. `examples/make_outside.rs` prepares them. The sun of the photo is turned to ours.
 - Lamps are furniture: an `Item` whose model or own `light` (lumens) is set. They shine when the
   sun is low. Light comes from the glowing parts of the model; a part named `shade` is a lampshade.
+  Long, thin ones (LED strips) become a row of small lamps.
   Models that `hang` are placed from the ceiling down; their part named `cord` gets longer.
 - Rooms are derived from walls, never drawn or stored as geometry.
 - Colours, spacing and type come from `roomio-ui` tokens, never literals in the app.

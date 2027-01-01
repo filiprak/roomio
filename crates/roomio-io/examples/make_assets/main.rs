@@ -4,6 +4,8 @@ use glam::{Vec2, Vec3};
 use roomio_core::solid::Mesh;
 use roomio_io::{Model3d, Surface, glb};
 
+mod kitchen;
+
 /// Adds a box with rounded edges. `c` is its centre, `s` its full size.
 fn soft(m: &mut Mesh, c: Vec3, s: Vec3, r: f32) {
     const N: usize = 10;
@@ -271,13 +273,14 @@ fn tile() -> image::RgbImage {
 
 fn main() -> anyhow::Result<()> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    for (name, model) in [
+    let models = [
         ("sofa", sofa()?),
         ("table", table()?),
         ("floor-lamp", floor_lamp()?),
         ("ceiling-lamp", ceiling_lamp()?),
         ("pendant-lamp", pendant_lamp()?),
-    ] {
+    ];
+    for (name, model) in models.into_iter().chain(kitchen::models()?) {
         println!("{name}: {:?} m, {} triangles", model.size, model.triangles());
         std::fs::write(dir.join(format!("{name}.glb")), glb::write_model(&model)?)?;
     }

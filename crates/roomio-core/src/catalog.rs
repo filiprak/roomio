@@ -34,6 +34,28 @@ pub fn models() -> &'static [Model] {
                 hangs: true,
                 ..m("pendant-lamp", "Pendant lamp", "Lamps", [300.0, 300.0, 1000.0])
             },
+            Model {
+                light: Some(150.0),
+                ..m("led-strip", "LED strip", "Lamps", [600.0, 18.0, 10.0])
+            },
+            m("kitchen-base", "Base cabinet", "Kitchen", [600.0, 600.0, 900.0]),
+            m("kitchen-drawers", "Base cabinet, two drawers", "Kitchen", [600.0, 600.0, 900.0]),
+            m(
+                "kitchen-hob-drawers",
+                "Base cabinet, three drawers",
+                "Kitchen",
+                [600.0, 600.0, 900.0],
+            ),
+            m("kitchen-sink", "Sink cabinet", "Kitchen", [600.0, 600.0, 1326.0]),
+            m("kitchen-wall", "Wall cabinet", "Kitchen", [600.0, 384.0, 660.0]),
+            m("kitchen-top", "Top cabinet", "Kitchen", [600.0, 614.0, 715.0]),
+            m("kitchen-top-vent", "Top cabinet with vent", "Kitchen", [600.0, 600.5, 715.0]),
+            m("kitchen-fridge-top", "Fridge top cabinet", "Kitchen", [600.0, 614.0, 730.0]),
+            m("kitchen-pantry", "Tall cabinet", "Kitchen", [600.0, 614.0, 2780.0]),
+            m("kitchen-oven", "Oven and microwave", "Kitchen", [600.0, 646.0, 2780.0]),
+            m("kitchen-backsplash", "Backsplash", "Kitchen", [600.0, 10.0, 560.0]),
+            m("kitchen-island", "Kitchen island", "Kitchen", [1800.0, 900.0, 900.0]),
+            m("fridge", "Fridge", "Kitchen", [595.0, 640.0, 2045.0]),
         ]
     });
     &MODELS

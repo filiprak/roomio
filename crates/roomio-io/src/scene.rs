@@ -250,8 +250,9 @@ impl Scene {
 }
 
 /// Makes a lamp of the `lumens` given by the parts of a model that glow, or by
-/// all of it. They glow just as much as its light.
-fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Id, Vec3, Vec3)]) -> Option<Lamp> {
+/// all of it. They glow just as much as its light. A long and thin one, like an
+/// LED strip, becomes a row of smaller lamps.
+fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Id, Vec3, Vec3)]) -> Vec<Lamp> {
     let any = draws.iter().any(|d| d.surface.emissive != [0.0; 3]);
     let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
     let mut color = Vec3::ZERO;
@@ -268,13 +269,18 @@ fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Id, Vec3, Vec3)]) -> Option<L
     let size = high - low;
     if lumens <= 0.0 || !size.is_finite() {
         draws.iter_mut().for_each(|d| d.surface.emissive = [0.0; 3]);
-        return None;
+        return Vec::new();
     }
     let color = if any { color / color.max_element() } else { Vec3::new(1.0, 0.89, 0.76) };
     // A ball around the shade shines instead of a bulb in it: light that has to
     // find its way out of a shade would be noisy.
-    let radius = (size.length() / 2.0).clamp(0.02, 1.0);
-    let light = color * lumens as f32 / 100.0 / (PI * radius * radius);
+    let (along, across) = if size.x > size.z { (Vec3::X, size.z) } else { (Vec3::Z, size.x) };
+    let long = size.dot(along);
+    let thin = !shaded && long > 4.0 * across.max(size.y);
+    let count = if thin { (long / 0.15).round().clamp(1.0, 16.0) } else { 1.0 };
+    let piece = size - along * long * (1.0 - 1.0 / count);
+    let radius = (piece.length() / 2.0).clamp(0.02, 1.0);
+    let light = color * lumens as f32 / count / 100.0 / (PI * radius * radius);
     for d in draws.iter_mut().filter(|d| d.lamp) {
         // Most light leaves through the openings, so the shade is not as bright.
         // Cloth lets warm colours through best.
@@ -290,7 +296,10 @@ fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Id, Vec3, Vec3)]) -> Option<L
         Some(&(id, low, high)) => (Some(id), (low, high)),
         None => (None, all),
     };
-    Some(Lamp { center, radius, light, opening, room, bounds })
+    let place = |i: u32| center + along * long * ((i as f32 + 0.5) / count - 0.5);
+    (0..count as u32)
+        .map(|i| Lamp { center: place(i), radius, light, opening, room, bounds })
+        .collect()
 }
 
 fn gap(floor: &Floor, layout: &Layout, o: &Opening, base: Vec3) -> Option<Gap> {
@@ -410,6 +419,23 @@ fn item_draws(
 mod tests {
     use super::*;
     use roomio_core::{Command, Time};
+
+    #[test]
+    fn long_lamps_shine_along_their_length() {
+        let mut project = Project::new("x");
+        let strip = serde_json::json!([
+            {"op": "set_sun", "altitude": -10.0},
+            {"op": "add_item", "model": "led-strip", "at": [0, 0], "rotation": 90},
+        ]);
+        let commands: Vec<Command> = serde_json::from_value(strip).unwrap();
+        project.apply(&commands).unwrap();
+        let lamps = Scene::build(&project, None, &mut Library::default(), &|_| None).lamps;
+        assert_eq!(lamps.len(), 4);
+        assert!(lamps.iter().all(|l| l.radius < 0.1 && l.center.x.abs() < 1e-3));
+        assert!((lamps[3].center.z - lamps[0].center.z - 0.45).abs() < 1e-3);
+        let lumens: f32 = lamps.iter().map(|l| l.light.z * PI * l.radius * l.radius * 100.0).sum();
+        assert!((lumens - 150.0).abs() < 1.0, "{lumens}");
+    }
 
     /// Lowest and highest point of the only item.
     fn heights(project: &Project) -> (f32, f32) {
