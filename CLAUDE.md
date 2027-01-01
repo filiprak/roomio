@@ -54,6 +54,7 @@ looking at a render or screenshot, not only by compiling.
 ## Commits
 
 Always commit when a piece of work is done and the checks pass, without being asked.
+Commit directly to `main`; don't create a branch unless asked to.
 
 Use [Conventional Commits](https://www.conventionalcommits.org): `type(scope): summary`.
 
