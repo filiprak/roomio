@@ -106,7 +106,7 @@ pub enum Action {
         /// Degrees clockwise from the top of the plan
         #[arg(long, allow_negative_numbers = true)]
         azimuth: Option<f64>,
-        /// Degrees above the horizon; lamps go on below 8
+        /// Degrees above the horizon; lamps are on below 8
         #[arg(long, allow_negative_numbers = true)]
         altitude: Option<f64>,
         /// Time of the day, instead of an altitude
@@ -448,6 +448,9 @@ pub struct ItemLook {
     /// Replace the model's own materials ("" brings them back)
     #[arg(long)]
     pub material: Option<String>,
+    /// Brightness of a lamp in lumens, 0 to switch it off
+    #[arg(long)]
+    pub light: Option<f64>,
 }
 
 #[derive(Subcommand)]
@@ -471,6 +474,9 @@ pub enum ModelAction {
         /// Metres per unit in the file. GLB files use metres; OBJ is guessed
         #[arg(long)]
         scale: Option<f32>,
+        /// It is a lamp of this many lumens; known already if it has glowing parts
+        #[arg(long)]
+        light: Option<f64>,
     },
     /// Remove an imported model that is not placed anywhere
     Rm { file: PathBuf, key: String },

@@ -212,6 +212,7 @@ fn run(action: Action) -> Result<Output> {
                 elevation: r.maybe(&look.elevation)?.unwrap_or(0.0),
                 name: look.name,
                 material: look.material.filter(|m| !m.is_empty()),
+                light: look.light,
             })
         }),
         Action::Item(ItemAction::Set { file, id, at, look }) => edit(&file, |r| {
@@ -223,6 +224,7 @@ fn run(action: Action) -> Result<Output> {
                 elevation: r.maybe(&look.elevation)?,
                 name: look.name,
                 material: look.material,
+                light: look.light,
             })
         }),
         Action::Rm { file, ids } => edit(&file, |_| Ok(Command::Remove { ids })),

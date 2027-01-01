@@ -13,7 +13,7 @@ use gpui_component::{
     notification::Notification,
     tooltip::Tooltip,
 };
-use roomio_core::{Command, Id, Material, OpeningKind, Surroundings, Time};
+use roomio_core::{Command, Id, Material, Model, OpeningKind, Surroundings, Time};
 use roomio_ui::{Section, Segmented, button, chrome, field, hint, input, palette, space};
 use std::rc::Rc;
 
@@ -43,6 +43,7 @@ pub enum Prop {
     ItemHeight,
     ItemRotation,
     ItemElevation,
+    ItemLight,
 }
 
 struct Field {
@@ -98,14 +99,18 @@ impl Workspace {
                 (Prop::OpeningOffset, u.length(o.offset - o.width / 2.0)),
             ]
         } else if let Some(i) = floor.item(id) {
-            vec![
+            let mut list = vec![
                 (Prop::ItemName, i.name.clone()),
                 (Prop::ItemWidth, u.length(i.size[0])),
                 (Prop::ItemDepth, u.length(i.size[1])),
                 (Prop::ItemHeight, u.length(i.size[2])),
                 (Prop::ItemRotation, degrees(i.rotation)),
                 (Prop::ItemElevation, u.length(i.elevation)),
-            ]
+            ];
+            if let Some(light) = project.light(i) {
+                list.push((Prop::ItemLight, format!("{} lm", light.round())));
+            }
+            list
         } else if let Some(r) = floor.room(id) {
             let extent = e.layout().room(id).map(|s| s.extent()).unwrap_or_default();
             vec![
@@ -219,6 +224,7 @@ impl Workspace {
             elevation,
             name,
             material: None,
+            light: None,
         };
         let resized = |axis: usize| -> Result<_, String> {
             let mut size = floor.item(id).ok_or("it was deleted")?.size;
@@ -260,6 +266,11 @@ impl Workspace {
             Prop::ItemHeight => item(None, resized(2)?, None, None),
             Prop::ItemRotation => item(None, None, degrees()?, None),
             Prop::ItemElevation => item(None, None, None, length()?),
+            Prop::ItemLight => {
+                let lumens = text.trim().trim_end_matches("lm").trim().replace(',', ".");
+                let lumens = lumens.parse().map_err(|_| format!("'{text}' is not a brightness"))?;
+                set_light(id, lumens)
+            }
         })
     }
 
@@ -338,7 +349,7 @@ impl Workspace {
                     .child(self.row("Height", Prop::SunAltitude, cx))
                     .child(hint(
                         "Direction 0° is the top of the plan, 90° the right. \
-                         Lamps go on when the sun is low.",
+                         Lamps are on when the sun is low: place some from Furniture.",
                         cx,
                     )),
             )
@@ -476,9 +487,13 @@ impl Workspace {
             elevation: None,
             name: None,
             material: Some(key),
+            light: None,
         });
         let original = set.clone();
         let has_override = item.material.is_some();
+        let project = self.editor.project();
+        let light = project.light(&item);
+        let usual = project.model(&item.model).and_then(|m| m.light).unwrap_or(Model::LIGHT);
         div()
             .child(
                 Section::new("Furniture")
@@ -518,6 +533,18 @@ impl Workspace {
                     })
                     .child(self.swatches("item", item.material.as_ref(), set, cx)),
             )
+            .children(light.map(|light| {
+                let (label, other) = match light {
+                    l if l > 0.0 => ("Switch off", 0.0),
+                    _ => ("Switch on", usual),
+                };
+                Section::new("Light")
+                    .child(self.row("Brightness", Prop::ItemLight, cx))
+                    .child(button("switch").label(label).on_click(
+                        cx.listener(move |this, _, _, cx| this.run(set_light(id, other), cx)),
+                    ))
+                    .child(hint("Lamps shine in the evening and at night.", cx))
+            }))
             .child(self.delete_section("Delete furniture", cx))
             .into_any_element()
     }
@@ -577,5 +604,18 @@ impl Workspace {
                 }),
             ))
             .children(name.map(|n| hint(n, cx)))
+    }
+}
+
+fn set_light(id: Id, lumens: f64) -> Command {
+    Command::UpdateItem {
+        id,
+        at: None,
+        rotation: None,
+        size: None,
+        elevation: None,
+        name: None,
+        material: None,
+        light: Some(lumens),
     }
 }

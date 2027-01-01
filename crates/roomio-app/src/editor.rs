@@ -627,6 +627,7 @@ impl Editor {
                     elevation: 0.0,
                     name: None,
                     material: None,
+                    light: None,
                 }]);
             }
         }
@@ -836,6 +837,7 @@ impl Editor {
             elevation: i.elevation,
             name: Some(i.name),
             material: i.material,
+            light: i.light,
         }]);
         self.selection = ids.first().copied();
     }
@@ -850,6 +852,7 @@ fn update_item(id: Id, at: Option<Pt>, rotation: Option<f64>) -> Command {
         elevation: None,
         name: None,
         material: None,
+        light: None,
     }
 }
 

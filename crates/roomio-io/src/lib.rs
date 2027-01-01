@@ -9,4 +9,4 @@ mod scene;
 
 pub use library::Library;
 pub use model::{Model3d, Part3d, Picture, Surface, Up, import_model, import_picture, load_glb};
-pub use scene::{Draw, Kind, Lamp, Scene};
+pub use scene::{Draw, Kind, Lamp, SHADE, Scene};

@@ -23,15 +23,26 @@ pub struct Draw {
     pub mesh: Arc<Mesh>,
     pub surface: Surface,
     pub transform: Mat4,
+    /// It is what one sees of one of the lamps.
+    pub lamp: bool,
 }
 
-/// A round ceiling lamp that shines down.
+/// Parts of a model with this name are a lampshade: glowing cloth around a bulb,
+/// open at the top and bottom.
+pub const SHADE: &str = "shade";
+
+/// A ball of light.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lamp {
     pub center: Vec3,
     pub radius: f32,
     /// Linear light that leaves each spot of it.
     pub light: Vec3,
+    /// How steep up or down light has to go to leave the shade freely, as the
+    /// sine of the angle; 1 if there is no shade.
+    pub opening: f32,
+    /// Box around the room it is in.
+    pub room: (Vec3, Vec3),
 }
 
 /// Metres, y up. The plan's x and y become x and z.
@@ -79,15 +90,24 @@ impl Scene {
                     mesh: Arc::new(part.mesh),
                     surface,
                     transform: Mat4::from_translation(base),
+                    lamp: false,
                 });
             }
-            for room in layout.rooms.iter().filter(|_| project.sun.lamps_are_on()) {
-                let ceiling = base + Vec3::Y * (floor.height / 1000.0) as f32;
-                let at = Vec3::new(room.center.x as f32, 0.0, room.center.y as f32) / 1000.0;
-                let (lamp, draw) = ceiling_lamp(ceiling + at, room.area, room.id, floor.id);
-                lamps.push(lamp);
-                draws.push(draw);
-            }
+            let rooms: Vec<(Vec3, Vec3)> = layout
+                .rooms
+                .iter()
+                .map(|room| {
+                    let corners =
+                        room.outline.iter().map(|p| Vec3::new(p.x as f32, 0.0, p.y as f32) / 1e3);
+                    let (low, high) = corners
+                        .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), p| {
+                            (l.min(p), h.max(p))
+                        });
+                    let top = Vec3::Y * (floor.height / 1000.0) as f32;
+                    let edge = Vec3::splat(0.03); // the surfaces of the room as well
+                    (base + low - edge, base + high + top + edge)
+                })
+                .collect();
             for item in &floor.items {
                 let asset = project.model(&item.model).map(|m| m.asset.clone());
                 let model = asset.and_then(|a| library.model(&a, fetch));
@@ -95,7 +115,12 @@ impl Scene {
                     .material
                     .as_ref()
                     .map(|key| surface(project.material(key), library, fetch));
+                let first = draws.len();
                 item_draws(item, floor.id, base, model.as_deref(), replaced, &mut draws);
+                if let Some(lumens) = project.light(item) {
+                    let lumens = if project.sun.lamps_are_on() { lumens } else { 0.0 };
+                    lamps.extend(lamp(&mut draws[first..], lumens, &rooms));
+                }
             }
             if Some(floor.id) == top {
                 break;
@@ -125,6 +150,7 @@ impl Scene {
             mesh: p.mesh.clone(),
             surface: p.surface.clone(),
             transform: Mat4::IDENTITY,
+            lamp: false,
         });
         Self {
             draws: draws.collect(),
@@ -194,49 +220,45 @@ impl Scene {
     }
 }
 
-/// A flat lamp under a point of the ceiling, strong enough for a room of an area
-/// in square millimetres. Belongs to the ceiling, so it hides together with it.
-fn ceiling_lamp(at: Vec3, area: f64, room: Id, floor: Id) -> (Lamp, Draw) {
-    const RADIUS: f32 = 0.18;
-    const HEIGHT: f32 = 0.05;
-    const SIDES: u32 = 32;
-    let power = (area as f32 / 1e6 * 0.75).clamp(4.0, 30.0);
-    let light = Vec3::new(1.0, 0.89, 0.76) * power / (PI * RADIUS * RADIUS);
-    let mut mesh = Mesh::default();
-    let mut corner = |x: f32, y: f32, z: f32, normal: [f32; 3]| {
-        mesh.positions.push([x, y, z]);
-        mesh.normals.push(normal);
-        mesh.uvs.push([x, z]);
-    };
-    corner(0.0, -HEIGHT, 0.0, [0.0, -1.0, 0.0]);
-    for i in 0..=SIDES {
-        let (s, c) = (i as f32 / SIDES as f32 * 2.0 * PI).sin_cos();
-        let (x, z) = (c * RADIUS, s * RADIUS);
-        corner(x, -HEIGHT, z, [0.0, -1.0, 0.0]);
-        corner(x, -HEIGHT, z, [c, 0.0, s]);
-        corner(x, 0.0, z, [c, 0.0, s]);
+/// Makes a lamp of the `lumens` given by the parts of a model that glow, or by
+/// all of it. They glow just as much as its light.
+fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Vec3, Vec3)]) -> Option<Lamp> {
+    let any = draws.iter().any(|d| d.surface.emissive != [0.0; 3]);
+    let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let mut color = Vec3::ZERO;
+    let mut shaded = false;
+    for d in draws.iter_mut().filter(|d| !any || d.surface.emissive != [0.0; 3]) {
+        for p in &d.mesh.positions {
+            let p = d.transform.transform_point3((*p).into());
+            (low, high) = (low.min(p), high.max(p));
+        }
+        color = color.max(d.surface.emissive.into());
+        shaded |= d.surface.name == SHADE;
+        d.lamp = any;
     }
-    for i in 0..SIDES {
-        let (a, b) = (1 + i * 3, 4 + i * 3);
-        mesh.indices.extend([0, a, b, a + 1, a + 2, b + 2, a + 1, b + 2, b + 1]);
+    let size = high - low;
+    if lumens <= 0.0 || !size.is_finite() {
+        draws.iter_mut().for_each(|d| d.surface.emissive = [0.0; 3]);
+        return None;
     }
-    let surface = Surface {
-        name: "lamp".into(),
-        color: [0.9; 3],
-        emissive: light.into(),
-        ..Default::default()
-    };
-    let draw = Draw {
-        object: room,
-        floor,
-        kind: Kind::Shell(Role::Ceiling),
-        name: format!("lamp {room}"),
-        mesh: Arc::new(mesh),
-        surface,
-        transform: Mat4::from_translation(at),
-    };
-    // A little lower than the mesh, or that would be in the way.
-    (Lamp { center: at - Vec3::Y * (HEIGHT + 0.002), radius: RADIUS, light }, draw)
+    let color = if any { color / color.max_element() } else { Vec3::new(1.0, 0.89, 0.76) };
+    // A ball around the shade shines instead of a bulb in it: light that has to
+    // find its way out of a shade would be noisy.
+    let radius = (size.length() / 2.0).clamp(0.02, 1.0);
+    let light = color * lumens as f32 / 100.0 / (PI * radius * radius);
+    for d in draws.iter_mut().filter(|d| d.lamp) {
+        // Most light leaves through the openings, so the shade is not as bright.
+        // Cloth lets warm colours through best.
+        let cloth = Vec3::new(0.035, 0.022, 0.011);
+        d.surface.emissive = (light * if shaded { cloth } else { Vec3::ONE }).into();
+    }
+    let center = (low + high) / 2.0;
+    let opening = if shaded { size.y / size.y.hypot(size.x.max(size.z)) } else { 1.0 };
+    let inside =
+        |(low, high): &&(Vec3, Vec3)| center.cmpge(*low).all() && center.cmple(*high).all();
+    let all = (Vec3::splat(f32::MIN), Vec3::splat(f32::MAX));
+    let room = rooms.iter().find(inside).copied().unwrap_or(all);
+    Some(Lamp { center, radius, light, opening, room })
 }
 
 /// Distance along a ray to the front of a triangle (Möller and Trumbore).
@@ -295,6 +317,7 @@ fn item_draws(
             mesh,
             surface,
             transform,
+            lamp: false,
         })
     };
     let Some(model) = model else {
@@ -308,7 +331,11 @@ fn item_draws(
     for part in &model.parts {
         // See-through parts stay as they are when an item is recoloured.
         let surface = match &replaced {
-            Some(s) if part.surface.alpha >= 1.0 => s.clone(),
+            Some(s) if part.surface.alpha >= 1.0 => {
+                let own = &part.surface;
+                let name = if own.name == SHADE { &own.name } else { &s.name };
+                Surface { emissive: own.emissive, name: name.clone(), ..s.clone() }
+            }
             _ => part.surface.clone(),
         };
         push(part.mesh.clone(), surface, fit);

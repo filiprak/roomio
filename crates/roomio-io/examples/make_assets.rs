@@ -69,6 +69,28 @@ fn leg(m: &mut Mesh, foot: Vec3, height: f32, bottom: f32, top: f32) {
     }
 }
 
+/// Adds what turning a line around the y axis makes. Points are (radius, height);
+/// the outside is to the right when going up.
+fn turned(m: &mut Mesh, line: &[(f32, f32)]) {
+    const N: u32 = 48;
+    for ends in line.windows(2) {
+        let first = m.positions.len() as u32;
+        let (r, y) = (ends[1].0 - ends[0].0, ends[1].1 - ends[0].1);
+        for i in 0..=N {
+            let (s, c) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
+            for (radius, height) in ends {
+                m.positions.push([c * radius, *height, s * radius]);
+                m.normals.push(Vec3::new(c * y, -r, s * y).normalize().into());
+                m.uvs.push([i as f32 / N as f32, *height]);
+            }
+        }
+        for i in 0..N {
+            let q = first + i * 2;
+            m.indices.extend([q, q + 1, q + 3, q, q + 3, q + 2]);
+        }
+    }
+}
+
 fn paint(name: &str, color: [f32; 3], roughness: f32, metallic: f32) -> Surface {
     Surface { name: name.into(), color, roughness, metallic, ..Default::default() }
 }
@@ -113,6 +135,23 @@ fn table() -> anyhow::Result<Model3d> {
         (top, paint("oak", [0.42, 0.25, 0.12], 0.4, 0.0)),
         (frame, paint("frame", [0.02, 0.021, 0.023], 0.45, 0.3)),
     ])
+}
+
+fn floor_lamp() -> anyhow::Result<Model3d> {
+    let (mut stand, mut shade) = (Mesh::default(), Mesh::default());
+    let base = [(0.15, 0.0), (0.15, 0.014), (0.144, 0.02), (0.011, 0.022)];
+    turned(&mut stand, &base);
+    turned(&mut stand, &[(0.011, 0.022), (0.011, 1.45), (0.0, 1.455)]);
+    // Cloth with an outside, a thin edge and an inside.
+    let (bottom, top) = ((0.22, 1.29), (0.17, 1.6));
+    let inner = |(r, y)| (r - 0.003, y);
+    turned(&mut shade, &[bottom, top, inner(top), inner(bottom), bottom]);
+    let glow = Surface {
+        emissive: [1.0, 0.89, 0.78],
+        ..paint(roomio_io::SHADE, [0.80, 0.74, 0.64], 1.0, 0.0)
+    };
+    let metal = paint("stand", [0.02, 0.021, 0.023], 0.4, 0.5);
+    Model3d::new(vec![(stand, metal), (shade, glow)])
 }
 
 fn hash(x: i32, y: i32, seed: u32) -> f32 {
@@ -195,7 +234,7 @@ fn tile() -> image::RgbImage {
 
 fn main() -> anyhow::Result<()> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    for (name, model) in [("sofa", sofa()?), ("table", table()?)] {
+    for (name, model) in [("sofa", sofa()?), ("table", table()?), ("floor-lamp", floor_lamp()?)] {
         println!("{name}: {:?} m, {} triangles", model.size, model.triangles());
         std::fs::write(dir.join(format!("{name}.glb")), glb::write_model(&model)?)?;
     }

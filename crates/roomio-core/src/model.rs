@@ -142,6 +142,9 @@ pub struct Item {
     /// Replaces the model's own materials when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
+    /// Brightness in lumens, if not that of the model. 0 is switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<f64>,
 }
 
 impl Item {
@@ -163,6 +166,14 @@ pub struct Model {
     pub size: [f64; 3],
     /// Asset holding the geometry (binary glTF).
     pub asset: String,
+    /// Brightness in lumens, for lamps. The light comes from the glowing parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<f64>,
+}
+
+impl Model {
+    /// Lumens of an ordinary lamp.
+    pub const LIGHT: f64 = 800.0;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -332,6 +343,11 @@ impl Project {
 
     pub fn material(&self, key: &str) -> Option<&Material> {
         self.materials.iter().chain(crate::catalog::materials()).find(|m| m.key == key)
+    }
+
+    /// Brightness of a placed lamp in lumens; `None` if it is not a lamp.
+    pub fn light(&self, item: &Item) -> Option<f64> {
+        item.light.or_else(|| self.model(&item.model)?.light)
     }
 
     pub fn all_models(&self) -> impl Iterator<Item = &Model> {

@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
-use glam::Vec3;
-use roomio_core::Surroundings;
+use roomio_core::{Surroundings, Time};
 use roomio_io::Scene;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
@@ -30,8 +29,8 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub name: String,
-    /// The last painted surroundings, as both renderers show the same.
-    outside: Arc<Mutex<Option<(Surroundings, Vec3, wgpu::TextureView)>>>,
+    /// The last photo of the surroundings, as both renderers show the same.
+    outside: Arc<Mutex<Option<(Surroundings, Time, wgpu::TextureView)>>>,
 }
 
 impl Gpu {
@@ -60,18 +59,18 @@ impl Gpu {
         })
     }
 
-    /// A picture of everything around a home, with more and more blurred copies.
-    pub(crate) fn outside(&self, scene: &Scene) -> wgpu::TextureView {
-        let (kind, sun) = (scene.surroundings, scene.sun_direction());
+    /// A photo of everything around a home.
+    pub(crate) fn outside(&self, scene: &Scene) -> Result<wgpu::TextureView> {
+        let (place, time) = (scene.surroundings, scene.sun.time());
         let mut last = self.outside.lock().unwrap_or_else(PoisonError::into_inner);
-        match &*last {
-            Some((k, s, view)) if (*k, *s) == (kind, sun) => view.clone(),
-            _ => {
-                let view = crate::outside::paint(&self.device, &self.queue, kind, sun);
-                *last = Some((kind, sun, view.clone()));
-                view
-            }
+        if let Some((p, t, view)) = &*last
+            && (*p, *t) == (place, time)
+        {
+            return Ok(view.clone());
         }
+        let view = crate::outside::load(&self.device, &self.queue, place, time)?;
+        *last = Some((place, time, view.clone()));
+        Ok(view)
     }
 }
 

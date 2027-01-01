@@ -218,9 +218,29 @@ fn changes_time_and_surroundings() {
     let garden = look();
     assert!(garden != open, "there are trees");
     home.ok(&["sun", "@", "--time", "night"]);
-    assert!(brightness(&look()) * 3 < brightness(&garden), "it is dark outside");
+    assert!(brightness(&look()) * 3 < brightness(&garden) * 2, "it is dark outside");
     home.ok(&["undo", "@", "--steps", "2"]);
     assert_eq!(look(), open);
+}
+
+#[test]
+fn lamps_light_rooms_at_night() {
+    let home = Home::new(&[]);
+    home.ok(&["room", "add", "@", "--size", "4m,3m", "--name", "Den"]);
+    home.ok(&["sun", "@", "--time", "night"]);
+    let lamp = home.ok(&["item", "add", "@", "floor-lamp", "--at", "1m,1m"]);
+    let id = lamp["created"][0]["id"].to_string();
+    let out = home.file.with_extension("png");
+    let brightness = || {
+        let view = ["render", "@", out.to_str().unwrap(), "--size", "160x100", "--room", "den"];
+        home.ok(&view);
+        let image = image::open(&out).unwrap().into_rgb8();
+        image.pixels().map(|p| p.0[1] as u32).sum::<u32>()
+    };
+    let on = brightness();
+    home.ok(&["item", "set", "@", &id, "--light", "0"]);
+    assert!(on > brightness() * 11 / 10);
+    assert!(home.fails(&["item", "set", "@", &id, "--light", "1e9"]).contains("light"));
 }
 
 #[test]

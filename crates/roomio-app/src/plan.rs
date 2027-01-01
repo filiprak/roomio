@@ -215,6 +215,10 @@ impl Drawing<'_> {
             let selected = self.editor.selection == Some(item.id);
             let outline = self.all(&item.footprint());
             let line = if selected { self.p.accent_line } else { self.p.furniture_line };
+            if self.editor.project().light(item).is_some() {
+                self.lamp(item, line, selected);
+                continue;
+            }
             self.shapes.push(Shape::Fill(outline.clone(), self.p.furniture));
             self.outline(outline, if selected { 2.0 } else { 1.0 }, line);
             // A strip along the back shows which way it faces.
@@ -224,6 +228,23 @@ impl Drawing<'_> {
             self.line(self.at(ends[0]), self.at(ends[1]), 1.0, line);
             self.item_name(item);
         }
+    }
+
+    /// A circle with a cross, as on electricians' plans.
+    fn lamp(&mut self, item: &Item, line: Hsla, selected: bool) {
+        let (w, d) = (item.size[0] / 2.0, item.size[1] / 2.0);
+        let on = |degrees: f64| {
+            let (s, c) = degrees.to_radians().sin_cos();
+            item.at + pt(c * w, s * d).rotated(item.rotation)
+        };
+        let circle: Vec<Pt> = (0..36).map(|i| on(i as f64 * 10.0)).collect();
+        let circle = self.all(&circle);
+        self.shapes.push(Shape::Fill(circle.clone(), self.p.furniture));
+        self.outline(circle, if selected { 2.0 } else { 1.0 }, line);
+        for a in [45.0, 135.0] {
+            self.line(self.at(on(a)), self.at(on(a + 180.0)), 1.0, line);
+        }
+        self.item_name(item);
     }
 
     fn item_name(&mut self, item: &Item) {

@@ -118,6 +118,11 @@ pub enum Up {
 }
 
 impl Model3d {
+    /// Whether it has parts that give light, like a lamp does.
+    pub fn glows(&self) -> bool {
+        self.parts.iter().any(|p| p.surface.emissive != [0.0; 3])
+    }
+
     /// Centres the parts on the origin and stands them on the ground.
     pub fn new(parts: Vec<(Mesh, Surface)>) -> Result<Self> {
         let mut parts: Vec<_> = parts.into_iter().filter(|(m, _)| !m.indices.is_empty()).collect();

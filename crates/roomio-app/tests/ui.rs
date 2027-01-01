@@ -6,7 +6,7 @@ use gpui::{
 };
 use image::RgbaImage;
 use roomio_app::workspace;
-use roomio_core::{Command, Project, Surroundings, Time, UnitSystem, pt};
+use roomio_core::{Command, Item, Project, Surroundings, Time, UnitSystem, pt};
 use roomio_io::{Up, import};
 use roomio_store::{Settings, SettingsFile, Store, Theme};
 use roomio_ui::testing::Offscreen;
@@ -23,6 +23,12 @@ const OUTLINES_BUTTON: (f32, f32) = (850.0, 72.0);
 /// In the panel on the right.
 const GARDEN_BUTTON: (f32, f32) = (1095.0, 567.0);
 const NIGHT_BUTTON: (f32, f32) = (1225.0, 710.0);
+
+/// The lamp in the living room, and where to switch it off.
+const LAMP: (f32, f32) = (106.0, 368.0);
+const SWITCH_BUTTON: (f32, f32) = (1060.0, 700.0);
+const FURNITURE_TOOL: (f32, f32) = (22.0, 310.0);
+const LAMP_MODEL: (f32, f32) = (150.0, 600.0);
 
 /// In the settings dialog.
 const DARK_BUTTON: (f32, f32) = (760.0, 178.0);
@@ -262,6 +268,27 @@ fn time_and_surroundings_can_be_chosen() {
     app.click(960.0, 70.0);
     app.settle();
     app.shot("night");
+}
+
+#[test]
+fn lamps_can_be_placed_moved_and_switched() {
+    let mut app = App::start(include_str!("../../../examples/apartment.json"));
+    let lamps = |app: &App| -> Vec<Item> {
+        let items = app.saved().floors[0].items.clone();
+        items.into_iter().filter(|i| i.model == "floor-lamp").collect()
+    };
+    let before = lamps(&app);
+    app.click(LAMP.0, LAMP.1);
+    app.shot("lamp");
+    app.click(SWITCH_BUTTON.0, SWITCH_BUTTON.1);
+    assert_eq!(lamps(&app)[0].light, Some(0.0));
+    app.drag(LAMP, (LAMP.0 + 60.0, LAMP.1));
+    assert!(lamps(&app)[0].at.x > before[0].at.x + 1000.0);
+    app.click(FURNITURE_TOOL.0, FURNITURE_TOOL.1);
+    app.shot("library");
+    app.click(LAMP_MODEL.0, LAMP_MODEL.1);
+    app.click(600.0, 480.0);
+    assert_eq!(lamps(&app).len(), before.len() + 1);
 }
 
 #[test]

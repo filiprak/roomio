@@ -15,7 +15,7 @@ pub fn model(action: ModelAction) -> Result<Output> {
             let models: Vec<_> = store.project().all_models().collect();
             say(text::models(&models, store.project().units), serde_json::to_value(&models)?)
         }
-        ModelAction::Add { file, model, key, name, category, up, scale } => {
+        ModelAction::Add { file, model, key, name, category, up, scale, light } => {
             let mut store = Store::open(&file)?;
             let up = match up {
                 Axis::Y => Up::Y,
@@ -29,6 +29,7 @@ pub fn model(action: ModelAction) -> Result<Output> {
             entry.key = key.unwrap_or(entry.key);
             entry.name = name.unwrap_or(entry.name);
             entry.category = category.unwrap_or(entry.category);
+            entry.light = light.or(entry.light);
             entry.asset = store.add_asset(&found.data, found.extension)?;
             apply(&mut store, &[Command::AddModel { model: entry.clone() }])?;
             let [w, d, h] = entry.size.map(|v| store.project().units.length(v));

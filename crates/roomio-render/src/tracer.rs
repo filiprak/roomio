@@ -4,7 +4,8 @@
 use crate::baker::Baker;
 use crate::bvh;
 use crate::develop::{Develop, Exposure};
-use crate::outside::{self, Ground};
+use crate::lamp::lamps;
+use crate::outside;
 use crate::renderer::{Daylight, Options, daylight};
 use crate::{Camera, Frame, Gpu, Target, unwrap};
 use anyhow::{Result, ensure};
@@ -34,8 +35,7 @@ struct View {
     forward: Vec4,
     sun: Vec4,
     sun_color: Vec4,
-    sky: Vec4,
-    ground: Vec4,
+    photo: Vec4,
     backdrop: Vec4,
     size: [u32; 4],
     counts: [u32; 4],
@@ -79,13 +79,6 @@ struct Window {
     u: Vec4,
     v: Vec4,
     normal: Vec4,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct GpuLamp {
-    center: Vec4,
-    light: Vec4,
 }
 
 /// A scene as the shader wants it.
@@ -152,13 +145,11 @@ impl Default for Rows {
 /// A scene and the picture to work on, without a camera.
 fn plain_view(model: &GpuModel, size: [u32; 4]) -> View {
     let sun = model.scene.sun_direction();
-    let Daylight { sun_color, sky, ground, .. } = daylight(sun.y);
-    let Ground { color, grain, fade } = outside::ground(model.scene.surroundings);
+    let Daylight { day, sun_color } = daylight(sun.y);
     View {
         sun: sun.extend(0.0),
         sun_color: sun_color.extend(outside::glare(&model.scene)),
-        sky: sky.extend(grain),
-        ground: (ground * color).extend(fade),
+        photo: Vec4::X * outside::brightness(day),
         size,
         counts: [model.windows, model.scene.lamps.len() as u32, 0, 0],
         ..View::zeroed()
@@ -461,11 +452,6 @@ impl Tracer {
             }))
         };
         let none = wgpu::BufferUsages::empty();
-        let lamps: Vec<GpuLamp> = scene
-            .lamps
-            .iter()
-            .map(|l| GpuLamp { center: l.center.extend(l.radius), light: l.light.extend(0.0) })
-            .collect();
         let material_buffer = buffer(
             "materials",
             bytemuck::cast_slice(&model.materials),
@@ -483,8 +469,8 @@ impl Tracer {
                 material_buffer.as_entire_binding(),
                 buffer("texels", bytemuck::cast_slice(&model.texels), none)?.as_entire_binding(),
                 buffer("windows", bytemuck::cast_slice(&model.windows), none)?.as_entire_binding(),
-                buffer("lamps", bytemuck::cast_slice(&lamps), none)?.as_entire_binding(),
-                wgpu::BindingResource::TextureView(&self.gpu.outside(scene)),
+                buffer("lamps", bytemuck::cast_slice(&lamps(scene)), none)?.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&self.gpu.outside(scene)?),
                 wgpu::BindingResource::Sampler(&self.sampler),
             ],
         );
@@ -600,8 +586,7 @@ impl Model {
                 true => CUTOUT,
                 false => SOLID,
             };
-            let glows = s.emissive != [0.0; 3];
-            let is_lamp = (glows && matches!(draw.kind, Kind::Shell(_))) as u32 as f32;
+            let is_lamp = draw.lamp as u32 as f32;
             let material = materials.len() as u32;
             materials.push(Material {
                 color: Vec3::from(s.color).extend(s.alpha),

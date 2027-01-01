@@ -170,6 +170,9 @@ pub enum Command {
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         material: Option<String>,
+        /// Brightness in lumens, if not that of the model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        light: Option<f64>,
     },
     UpdateItem {
         id: Id,
@@ -186,6 +189,9 @@ pub enum Command {
         /// Empty restores the model's own materials.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         material: Option<String>,
+        /// Brightness in lumens; 0 switches a lamp off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        light: Option<f64>,
     },
     /// Deletes anything by id. Deleting a room deletes the walls only it uses.
     Remove {
@@ -552,7 +558,7 @@ impl Project {
                 self.floors[f].check_opening(&opening)?;
                 self.floors[f].openings[o] = opening;
             }
-            AddItem { floor, model, at, rotation, size, elevation, name, material } => {
+            AddItem { floor, model, at, rotation, size, elevation, name, material, light } => {
                 let f = self.floor_index(floor)?;
                 let Some(source) = self.model(&model) else {
                     return Err(CommandError::UnknownKey { what: "model", key: model });
@@ -569,12 +575,13 @@ impl Project {
                     rotation: finite(rotation)?.rem_euclid(360.0),
                     elevation: within(elevation, 0.0, 20_000.0, "elevation")?,
                     material: self.checked_material(material)?,
+                    light: check_light(light)?,
                 };
                 let id = self.fresh_id();
                 self.floors[f].items.push(item);
                 return Ok(vec![id]);
             }
-            UpdateItem { id, at, rotation, size, elevation, name, material } => {
+            UpdateItem { id, at, rotation, size, elevation, name, material, light } => {
                 let (f, i) = self.find("item", id, |f| f.items.iter().position(|i| i.id == id))?;
                 let material = match material {
                     Some(m) if m.is_empty() => Some(None),
@@ -593,6 +600,9 @@ impl Project {
                 );
                 set(&mut item.name, name.map(|n| clean_name(&n)).transpose()?);
                 set(&mut item.material, material);
+                if let Some(light) = check_light(light)? {
+                    item.light = Some(light);
+                }
             }
             Remove { ids } => {
                 let kinds = self.kinds();
@@ -617,6 +627,7 @@ impl Project {
                 check_key(&model.key)?;
                 clean_name(&model.name)?;
                 check_size(model.size)?;
+                check_light(model.light)?;
                 if self.model(&model.key).is_some() {
                     return invalid(format!("there already is a model called '{}'", model.key));
                 }
@@ -985,6 +996,10 @@ fn check_size(size: [f64; 3]) -> Result<[f64; 3]> {
     Ok(size)
 }
 
+fn check_light(lumens: Option<f64>) -> Result<Option<f64>> {
+    lumens.map(|l| within(l, 0.0, 20_000.0, "light")).transpose()
+}
+
 fn check_key(key: &str) -> Result<()> {
     let ok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     if key.is_empty() || key.len() > 64 || !key.chars().all(ok) {
@@ -1108,12 +1123,41 @@ mod tests {
             elevation: 0.,
             name: None,
             material: None,
+            light: None,
         };
         p.apply(&[add(2000.), add(9000.)]).unwrap();
         p.apply(&[MoveRoom { id: room, by: pt(20_000., 0.) }]).unwrap();
         let xs: Vec<f64> = p.floors[0].items.iter().map(|i| i.at.x).collect();
         assert_eq!(xs, [22_000., 9000.]);
         assert_eq!(p.floors[0].rooms[0].id, room);
+    }
+
+    #[test]
+    fn lamps_can_be_dimmed_and_switched_off() {
+        let mut p = Project::new("Test");
+        let add = |model: &str, light| AddItem {
+            floor: None,
+            model: model.into(),
+            at: pt(0., 0.),
+            rotation: 0.,
+            size: None,
+            elevation: 0.,
+            name: None,
+            material: None,
+            light,
+        };
+        let ids = p.apply(&[add("floor-lamp", None), add("sofa", None)]).unwrap();
+        let light = |p: &Project, id| p.light(p.floors[0].item(id).unwrap());
+        assert!(light(&p, ids[0]).unwrap() > 0.0);
+        assert_eq!(light(&p, ids[1]), None);
+        let dim = |light: f64| {
+            let command = serde_json::json!({ "op": "update_item", "id": ids[0], "light": light });
+            serde_json::from_value::<Command>(command).unwrap()
+        };
+        p.apply(&[dim(0.0)]).unwrap();
+        assert_eq!(light(&p, ids[0]), Some(0.0));
+        assert!(p.apply(&[dim(-1.0)]).is_err());
+        assert!(p.apply(&[add("sofa", Some(f64::NAN))]).is_err());
     }
 
     #[test]

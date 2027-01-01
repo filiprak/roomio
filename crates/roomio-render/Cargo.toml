@@ -9,12 +9,14 @@ publish.workspace = true
 anyhow.workspace = true
 bytemuck.workspace = true
 glam.workspace = true
+image.workspace = true
 pollster = "0.4"
 roomio-core.workspace = true
 roomio-io.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+image = { workspace = true, features = ["hdr"] }
 serde_json.workspace = true
 
 [lints]

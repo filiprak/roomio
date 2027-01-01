@@ -2,8 +2,9 @@
 //! multisampling, then tone mapping into a [`Frame`].
 
 use crate::develop::{Develop, Exposure};
+use crate::lamp::lamps;
 use crate::outline::{self, LineVertex};
-use crate::outside::{self, Ground};
+use crate::outside;
 use crate::{Camera, Frame, Gpu, Lightmap, Target};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -77,8 +78,7 @@ struct Globals {
     eye: Vec4,
     sun: Vec4,
     sun_color: Vec4,
-    sky: Vec4,
-    ground: Vec4,
+    photo: Vec4,
     backdrop: Vec4,
     above: Vec4,
     below: Vec4,
@@ -150,6 +150,7 @@ pub struct Renderer {
     lights: [Option<Lightmap>; 2],
     /// For when there is no lightmap.
     no_light: wgpu::TextureView,
+    no_outside: wgpu::TextureView,
     shadow_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
     meshes: HashMap<usize, GpuMesh>,
@@ -211,7 +212,10 @@ impl Renderer {
             })
         };
         let fragment = wgpu::ShaderStages::FRAGMENT;
-        let scene_layout = layout("scene", &[entry(0, both, uniform), entry(1, both, storage)]);
+        let scene_layout = layout(
+            "scene",
+            &[entry(0, both, uniform), entry(1, both, storage), entry(2, fragment, storage)],
+        );
         let comparison = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison);
         let filtering = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let float = |filterable| texture(wgpu::TextureSampleType::Float { filterable });
@@ -373,6 +377,7 @@ impl Renderer {
             light_sampler,
             lights: [None, None],
             no_light,
+            no_outside: outside::plain(d, &gpu.queue),
             shadow_view,
             sampler,
             meshes: HashMap::new(),
@@ -449,12 +454,18 @@ impl Renderer {
             contents: bytemuck::cast_slice(&instances),
             usage: wgpu::BufferUsages::STORAGE,
         });
+        let lamps = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("lamps"),
+            contents: bytemuck::cast_slice(&lamps(scene)),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
         let scene_bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene"),
             layout: &self.scene_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: lamps.as_entire_binding() },
             ],
         });
 
@@ -473,7 +484,8 @@ impl Renderer {
             }),
         );
 
-        let outside = self.gpu.outside(scene);
+        // Reading the photo takes a moment; from above it cannot be seen.
+        let outside = if o.sky { self.gpu.outside(scene)? } else { self.no_outside.clone() };
         let light_view = light.map_or(&self.no_light, |l| &l.view);
         let light_bind = crate::tracer::bind(
             d,
@@ -734,10 +746,9 @@ fn depth_attachment(
 
 /// Light outside for a height of the sun from -1 to 1.
 pub(crate) struct Daylight {
-    day: f32,
+    /// How much light the sky gives, from 0 at night to 1.
+    pub day: f32,
     pub sun_color: Vec3,
-    pub sky: Vec3,
-    pub ground: Vec3,
 }
 
 /// The lower the sun, the weaker and redder it gets; below the horizon the sky
@@ -750,8 +761,6 @@ pub(crate) fn daylight(height: f32) -> Daylight {
         sun_color: Vec3::new(1.0, 0.72 + 0.22 * warm, 0.45 + 0.42 * warm)
             * 3.6
             * smoothstep(-0.02, 0.2, height),
-        sky: Vec3::new(0.02, 0.03, 0.06).lerp(Vec3::new(0.62, 0.70, 0.80), day),
-        ground: Vec3::new(0.02, 0.02, 0.025).lerp(Vec3::new(0.46, 0.44, 0.41), day),
     }
 }
 
@@ -761,12 +770,12 @@ fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, o: &Options) -> Glob
     let up = if sun.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
     let shadow = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.0, 4.0 * radius)
         * Mat4::look_at_rh(center + sun * 2.0 * radius, center, up);
-    let Daylight { day, sun_color, sky, ground } = daylight(sun.y);
+    let Daylight { day, sun_color } = daylight(sun.y);
     // Indoors, light has bounced off walls and floor and lost the blue of the sky.
     let level = 0.04 + 0.96 * day;
-    let Ground { color, grain, fade } = outside::ground(scene.surroundings);
-    let (above, below) = if !scene.lamps.is_empty() {
-        let glow = Vec3::new(0.68, 0.61, 0.53);
+    // At night there is always enough light to see what one is doing.
+    let (above, below) = if scene.sun.lamps_are_on() {
+        let glow = Vec3::new(0.34, 0.32, 0.31);
         (glow * 0.9 + 0.1 * level, glow + 0.1 * level)
     } else if o.roof {
         (Vec3::new(0.84, 0.82, 0.79) * level, Vec3::new(0.80, 0.76, 0.70) * level)
@@ -780,8 +789,7 @@ fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, o: &Options) -> Glob
         eye: camera.eye.extend(1.0),
         sun: sun.extend(2.0 * radius / SHADOW_SIZE as f32),
         sun_color: sun_color.extend(outside::glare(scene)),
-        sky: sky.extend(grain),
-        ground: (ground * color).extend(fade),
+        photo: Vec4::X * outside::brightness(day),
         backdrop: Vec3::from(o.backdrop).extend(o.sky as u32 as f32),
         above: above.extend(0.0),
         below: below.extend(0.0),

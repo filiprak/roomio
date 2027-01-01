@@ -6,6 +6,7 @@ mod bvh;
 mod camera;
 mod develop;
 mod gpu;
+mod lamp;
 mod outline;
 mod outside;
 mod renderer;

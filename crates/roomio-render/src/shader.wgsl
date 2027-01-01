@@ -7,10 +7,8 @@ struct Globals {
     sun: vec4f,
     // w: brightness of the view from a window
     sun_color: vec4f,
-    // w: how uneven the ground is
-    sky: vec4f,
-    // w: how soon it gives way to the painted distance
-    ground: vec4f,
+    // x: brightness of the photo of the surroundings
+    photo: vec4f,
     // rgb: colour behind the model; w: 1 shows a sky instead
     backdrop: vec4f,
     // Light arriving from above and below where the sun does not reach
@@ -31,6 +29,7 @@ struct Instance {
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
+@group(0) @binding(2) var<storage, read> lamps: array<Lamp>;
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
 // Light that arrives at each spot, except straight from the sun
@@ -145,6 +144,24 @@ fn ambient(d: vec3f, blur: f32) -> vec3f {
     return mix(g.below.rgb, g.above.rgb, smoothstep(-soft, soft, d.y));
 }
 
+/// Light of the lamps in the room, for a quick look without shadows.
+fn lamplight(p: vec3f, n: vec3f) -> vec3f {
+    var light = vec3f(0.0);
+    for (var i = 0u; i < arrayLength(&lamps); i++) {
+        let l = lamps[i];
+        if any(p < l.low.xyz) || any(p > l.high.xyz) {
+            continue;
+        }
+        let to = l.center.xyz - p;
+        let distance = max(length(to), l.center.w);
+        // Some light comes back from the other walls.
+        let facing = max(dot(n, to) / distance, 0.0) + 0.12;
+        let size = l.center.w * l.center.w / (distance * distance);
+        light += l.light.rgb * lamp_spread(l, to / distance) * facing * size;
+    }
+    return light;
+}
+
 fn shade(in: Varying, base: vec3f) -> vec3f {
     let inst = instances[in.instance];
     let n = normalize(in.normal);
@@ -160,7 +177,11 @@ fn shade(in: Varying, base: vec3f) -> vec3f {
     let f0 = mix(vec3f(0.04), base, metal);
     let is_lit = g.lines.w > 0.5;
     let around = baked(in);
-    light += select(ambient(n, 1.0), around, is_lit) * base * (1.0 - metal);
+    var diffuse = around;
+    if !is_lit {
+        diffuse = ambient(n, 1.0) + lamplight(in.world, n);
+    }
+    light += diffuse * base * (1.0 - metal);
     let a = vec4f(-1.0, -0.0275, -0.572, 0.022) * rough + vec4f(1.0, 0.0425, 1.04, -0.04);
     let b = min(a.x * a.x, exp2(-9.28 * nv)) * a.x + a.y;
     let ab = vec2f(-1.04, 1.04) * b + a.zw;
@@ -199,7 +220,7 @@ fn fs_glass(in: Varying) -> @location(0) vec4f {
     let is_lit = g.lines.w > 0.5;
     let pane = is_lit && inst.params.x < 0.15;
     let own = select(shade(in, inst.color.rgb * texel.rgb) * inst.color.a, vec3f(0.0), pane);
-    let outside = outside(reflect(-v, n), 3.0);
+    let outside = outside(reflect(-v, n), g.sun.xyz, 3.0) * g.photo.x;
     let image = select(outside, in.average, is_lit && g.backdrop.w > 0.5);
     return vec4f(own + image * mirror, alpha);
 }
@@ -282,19 +303,14 @@ fn fs_backdrop(in: Screen) -> @location(0) vec4f {
     let show_sky = g.backdrop.w > 0.5;
     var color = g.backdrop.rgb;
     if show_sky {
-        color = outside(d, 0.0);
+        color = outside(d, g.sun.xyz, 0.0) * g.photo.x;
     }
     if d.y < -0.001 {
         let t = (g.eye.y + 0.02) / -d.y;
         let at = g.eye.xyz + d * t;
         let lit = sunlight(at, vec3f(0.0, 1.0, 0.0));
-        let far = exp(-t * select(0.012, g.ground.w, show_sky));
-        if show_sky {
-            let ground = g.ground.rgb * (0.7 + 0.5 * lit) * grain(at.xz, t, g.sky.w);
-            color = mix(color, ground, far);
-        } else {
-            color *= 1.0 - 0.22 * (1.0 - lit) * far;
-        }
+        let strength = select(0.22, 0.5 * min(g.sun_color.r, 1.0), show_sky);
+        color *= 1.0 - strength * (1.0 - lit) * exp(-t * 0.012);
     }
     return vec4f(color * select(1.0, g.sun_color.w, show_sky), 0.0);
 }

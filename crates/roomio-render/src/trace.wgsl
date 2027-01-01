@@ -46,13 +46,6 @@ struct Window {
     normal: vec4f,
 }
 
-/// A disc that shines down.
-struct Lamp {
-    // w: radius
-    center: vec4f,
-    light: vec4f,
-}
-
 @group(0) @binding(1) var<storage, read> nodes: array<Node>;
 @group(0) @binding(2) var<storage, read> triangles: array<Triangle>;
 @group(0) @binding(3) var<storage, read> looks: array<Look>;
@@ -340,9 +333,9 @@ fn open_way(o: vec3f, d: vec3f, limit: f32) -> f32 {
 /// Light from outside, on the way to a surface. Blurred, or small bright things
 /// would show as noise.
 fn surroundings(d: vec3f) -> vec3f {
-    let c = outside(d, 5.0);
+    let c = outside(d, view.sun.xyz, 5.0) * view.photo.x;
     // Eyes get used to a tint of everything, such as from a lawn.
-    return mix(vec3f(brightness(c)), c, 0.45);
+    return mix(vec3f(brightness(c)), c, 0.25);
 }
 
 /// What the eye sees behind everything, including the shadow on the ground.
@@ -350,7 +343,7 @@ fn background(o: vec3f, d: vec3f) -> vec3f {
     let show_sky = view.backdrop.w > 0.5;
     var color = view.backdrop.rgb;
     if show_sky {
-        color = outside(d, 0.0) * view.sun_color.w;
+        color = outside(d, view.sun.xyz, 0.0) * view.photo.x * view.sun_color.w;
     }
     if d.y >= -0.001 {
         return color;
@@ -360,11 +353,8 @@ fn background(o: vec3f, d: vec3f) -> vec3f {
     if t > 0.0 {
         lit = open_sky(o + d * t + vec3f(0.0, SKIN, 0.0), sun_ray());
     }
-    if show_sky {
-        let ground = view.ground.rgb * (0.7 + 0.5 * lit) * grain((o + d * t).xz, t, view.sky.w);
-        return mix(color, ground * view.sun_color.w, exp(-max(t, 0.0) * view.ground.w));
-    }
-    return color * (1.0 - 0.22 * (1.0 - lit) * exp(-max(t, 0.0) * 0.012));
+    let strength = select(0.22, 0.5 * min(view.sun_color.r, 1.0), show_sky);
+    return color * (1.0 - strength * (1.0 - lit) * exp(-max(t, 0.0) * 0.012));
 }
 
 struct LampRay {
@@ -378,8 +368,9 @@ struct LampRay {
 fn lamp_strength(i: u32, p: vec3f) -> f32 {
     let l = lamps[i];
     let to = l.center.xyz - p;
-    let d2 = dot(to, to) + 0.01;
-    return l.center.w * l.center.w * l.light.g * (0.02 + max(to.y, 0.0) / sqrt(d2)) / d2;
+    let r2 = l.center.w * l.center.w;
+    let d2 = dot(to, to) + 1e-6;
+    return r2 * l.light.g * lamp_spread(l, to / sqrt(d2)) / max(d2, r2);
 }
 
 /// Towards a random point of a lamp.
@@ -400,12 +391,15 @@ fn lamp_ray(p: vec3f) -> LampRay {
     let r = random2();
     let radius = l.center.w;
     let turn = vec2f(cos(2.0 * PI * r.y), sin(2.0 * PI * r.y)) * radius * sqrt(r.x);
-    let to = l.center.xyz + vec3f(turn.x, 0.0, turn.y) - p;
-    let d2 = max(dot(to, to), 1e-4);
-    let d = to / sqrt(d2);
+    // From afar a ball looks like a disc. What is in the ball is not in the way.
+    let straight = l.center.xyz - p + vec3f(0.0, 1e-4, 0.0);
+    let to = straight + basis(normalize(straight)) * vec3f(turn, 0.0);
+    let distance = length(to);
+    let front = sqrt(max(radius * radius - dot(turn, turn), 0.0));
     let share = lamp_strength(pick, p) / max(total, 1e-20);
-    let light = l.light.rgb * max(d.y, 0.0) * PI * radius * radius / (d2 * max(share, 1e-6));
-    return LampRay(d, sqrt(d2), light);
+    let size = PI * radius * radius / max(dot(straight, straight), radius * radius);
+    let light = l.light.rgb * lamp_spread(l, normalize(straight)) * size / max(share, 1e-6);
+    return LampRay(to / distance, max(distance - front, 0.0), light);
 }
 
 /// Towards a random point of the sun.
@@ -579,6 +573,8 @@ fn follow(eye: vec3f, ray: vec3f, likely: f32) -> Sample {
     var bounce = select(0, 1, likely > 0.0);
     // Nothing but glass so far
     var direct = likely <= 0.0;
+    // The same, or seen in the mirror image of a window.
+    var seen = direct;
     // Last place where light was scattered, and how likely this way was;
     // negative if windows were not sampled there.
     var from_ = eye;
@@ -624,7 +620,12 @@ fn follow(eye: vec3f, ray: vec3f, likely: f32) -> Sample {
                 o = p - side * SKIN;
                 continue;
             }
-            if random() < mirror {
+            // Look at the faint mirror image in a window more often than it is
+            // worth, or at night it would be a few bright dots.
+            let often = select(mirror, max(mirror, 0.5), direct);
+            let mirrored = random() < often;
+            weight *= select((1.0 - mirror) / max(1.0 - often, 1e-4), mirror / often, mirrored);
+            if mirrored {
                 d = reflect(d, side);
                 o = p + side * SKIN;
                 direct = false;
@@ -655,7 +656,7 @@ fn follow(eye: vec3f, ray: vec3f, likely: f32) -> Sample {
             out.distance = travelled;
         }
         // Lamps are aimed at, so their light is counted already.
-        if m.params.w == 0.0 || direct {
+        if m.params.w == 0.0 || seen {
             out.light += weight * m.emissive.rgb;
         }
 
@@ -694,6 +695,7 @@ fn follow(eye: vec3f, ray: vec3f, likely: f32) -> Sample {
             break;
         }
         weight *= reflected(s, v, l) / chance;
+        seen = false;
         // Dim paths end early, and the rest stands in for them.
         if bounce >= 2 {
             let go_on = min(max(weight.r, max(weight.g, weight.b)), 0.95);

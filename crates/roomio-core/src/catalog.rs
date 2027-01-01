@@ -14,10 +14,15 @@ pub fn models() -> &'static [Model] {
             category: category.into(),
             size,
             asset: format!("{BUILTIN}{key}.glb"),
+            light: None,
         };
         vec![
             m("sofa", "Three-seat sofa", "Seating", [2100.0, 900.0, 800.0]),
             m("table", "Dining table", "Tables", [1600.0, 900.0, 750.0]),
+            Model {
+                light: Some(1000.0),
+                ..m("floor-lamp", "Floor lamp", "Lamps", [440.0, 440.0, 1600.0])
+            },
         ]
     });
     &MODELS

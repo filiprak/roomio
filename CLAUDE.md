@@ -27,8 +27,10 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
   the newest revision; the app polls `Store::refresh` for outside changes.
 - Preferences of the person go in `roomio_store::Settings` and the settings dialog; what belongs
   to a home (units, facade) stays in the `Project`.
-- Sky and surroundings are painted by `roomio-render/src/outside.rs` for the height of the sun.
-  Ceiling lamps are added by `Scene::build` when it is low; they are not stored.
+- Surroundings are photos in `roomio-render/assets` (CC0, see its README), one for each place and
+  time of day. `examples/make_outside.rs` prepares them. The sun of the photo is turned to ours.
+- Lamps are furniture: an `Item` whose model or own `light` (lumens) is set. They shine when the
+  sun is low. Light comes from the glowing parts of the model; a part named `shade` is a lampshade.
 - Rooms are derived from walls, never drawn or stored as geometry.
 - Colours, spacing and type come from `roomio-ui` tokens, never literals in the app.
 - Files come in through `roomio_io::import`, used by the app and the CLI alike.
@@ -49,7 +51,7 @@ cargo run -p roomio-app -- path/to/home.roomio
 cargo run -p roomio-cli -- --help
 cargo run -p roomio-cli -- render home.roomio out.png --room kitchen
 cargo run --release -p roomio-cli -- render home.roomio out.png --room kitchen --realistic
-cargo run -p roomio-io --example make_assets   # regenerate the bundled sofa, table and textures
+cargo run -p roomio-io --example make_assets   # regenerate the bundled furniture and textures
 cargo run -p roomio-ui --example gallery --features testing
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

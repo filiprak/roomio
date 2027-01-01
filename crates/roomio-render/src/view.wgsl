@@ -9,10 +9,8 @@ struct View {
     sun: vec4f,
     // w: brightness of the view from a window
     sun_color: vec4f,
-    // w: how uneven the ground is
-    sky: vec4f,
-    // w: how soon it gives way to the painted distance
-    ground: vec4f,
+    // x: brightness of the photo of the surroundings
+    photo: vec4f,
     // rgb: colour behind the model; w: 1 shows a sky instead
     backdrop: vec4f,
     // Picture width and height, first row to work on, number of this sample
