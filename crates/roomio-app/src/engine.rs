@@ -2,11 +2,12 @@
 
 use roomio_core::{Id, Project};
 use roomio_io::{Library, Scene};
-use roomio_render::{Camera, Frame, Options, Orbit, Renderer};
+use roomio_render::{Camera, Frame, Gpu, Options, Orbit, Renderer};
 use roomio_store::Store;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
 /// Everything that decides what a picture looks like.
 #[derive(Clone)]
@@ -57,20 +58,27 @@ struct Mailbox {
 /// Only the newest job matters: one that was not started yet is replaced.
 pub struct Engine {
     mailbox: Arc<(Mutex<Mailbox>, Condvar)>,
+    pictures: async_channel::Receiver<Result<Picture, String>>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Engine {
     /// Starts the thread. Pictures, or the reason there are none, arrive on
     /// the receiver.
+    ///
+    /// Call this on the thread that paints the interface. Opening a device makes
+    /// the Vulkan loader unload drivers, which crashes if another thread is
+    /// using Vulkan at that moment, so it happens here and not on the new thread.
     pub fn start() -> (Self, async_channel::Receiver<Result<Picture, String>>) {
         let mailbox = Arc::new((Mutex::new(Mailbox::default()), Condvar::new()));
         // One waiting picture is enough; the engine pauses until it is taken.
         let (send, receive) = async_channel::bounded(1);
         let shared = mailbox.clone();
-        std::thread::Builder::new()
+        let gpu = Gpu::new();
+        let thread = std::thread::Builder::new()
             .name("3d".into())
             .spawn(move || {
-                let mut renderer = match Renderer::new() {
+                let mut renderer = match gpu.and_then(Renderer::on) {
                     Ok(r) => r,
                     Err(e) => {
                         let _ = send.send_blocking(Err(format!("3D is not available: {e:#}")));
@@ -116,7 +124,7 @@ impl Engine {
                 }
             })
             .expect("the system can start a thread");
-        (Self { mailbox }, receive)
+        (Self { mailbox, pictures: receive.clone(), thread: Some(thread) }, receive)
     }
 
     pub fn preview(&self, preview: Preview) {
@@ -155,6 +163,13 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.mailbox.0.lock().unwrap().closed = true;
         self.mailbox.1.notify_one();
+        // The thread may be waiting for someone to take its last picture.
+        self.pictures.close();
+        // Graphics drivers crash if the program ends, or another window starts,
+        // while the thread still closes its device.
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 

@@ -129,7 +129,11 @@ const WHITE: usize = 0;
 
 impl Renderer {
     pub fn new() -> Result<Self> {
-        let gpu = Gpu::new()?;
+        Self::on(Gpu::new()?)
+    }
+
+    /// Uses a graphics device that is already open.
+    pub fn on(gpu: Gpu) -> Result<Self> {
         let d = &gpu.device;
         let shader = d.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
         let develop_shader = d.create_shader_module(wgpu::include_wgsl!("develop.wgsl"));
