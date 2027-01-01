@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::ErrorKind;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -13,7 +14,7 @@ pub enum Theme {
     Dark,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
@@ -26,6 +27,13 @@ pub struct Settings {
     /// Percent of the pixels along each side of the 3D view for which that
     /// light is followed. Less is faster and softer.
     pub light_resolution: u32,
+    /// How high above the floor one starts to walk in 3D, in millimetres.
+    pub eye_height: f64,
+}
+
+impl Settings {
+    /// Heights that make sense for [`Settings::eye_height`].
+    pub const EYE_HEIGHTS: RangeInclusive<f64> = 100.0..=3000.0;
 }
 
 impl Default for Settings {
@@ -36,6 +44,7 @@ impl Default for Settings {
             outlines: false,
             realistic: false,
             light_resolution: 100,
+            eye_height: 1600.0,
         }
     }
 }

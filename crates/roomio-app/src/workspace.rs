@@ -171,7 +171,11 @@ impl Workspace {
             cx.refresh_windows();
         }
         self.editor.grid = settings.grid;
+        let raised = self.settings.eye_height != settings.eye_height;
         self.settings = settings;
+        if raised {
+            self.stand_up();
+        }
         cx.notify();
     }
 
@@ -822,7 +826,7 @@ impl Workspace {
         let drawing = self.editor.start.is_some();
         let help = match &self.editor.tool {
             Tool::Select if self.in_3d && self.viewport.is_walking() => {
-                "Walk with W A S D or the arrow keys, drag to look around. Shift is faster."
+                "Walk with W A S D or the arrow keys, Q and E go down and up. Drag to look around. Shift is faster."
             }
             Tool::Select if self.in_3d => {
                 "Drag to turn, right-drag to move, scroll to zoom. Drag selected furniture."

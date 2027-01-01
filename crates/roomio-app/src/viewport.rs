@@ -20,6 +20,10 @@ use std::time::Instant;
 
 /// Metres per second.
 const WALK_SPEED: f32 = 2.0;
+/// The same for going up and down.
+const RISE_SPEED: f32 = 0.8;
+/// Metres that the eyes stay away from floor and ceiling.
+const CLEARANCE: f32 = 0.1;
 /// Radians per second, for the arrow keys.
 const TURN_SPEED: f32 = 1.6;
 /// Pointer travel in pixels that still counts as a click.
@@ -91,7 +95,7 @@ impl Viewport {
     /// Takes a key for walking. Returns whether it was used.
     pub fn key_down(&mut self, key: &str) -> bool {
         let used = self.walk.is_some()
-            && matches!(key, "w" | "a" | "s" | "d" | "up" | "down" | "left" | "right");
+            && matches!(key, "w" | "a" | "s" | "d" | "q" | "e" | "up" | "down" | "left" | "right");
         if used {
             self.held.insert(key.into());
         }
@@ -249,6 +253,7 @@ impl Workspace {
 
     /// Moves the first-person camera for as long as keys are held.
     fn walk_on(&mut self, window: &mut Window) {
+        let (low, high) = self.headroom();
         let v = &mut self.viewport;
         let Some(camera) = v.walk.as_mut().filter(|_| !v.held.is_empty()) else {
             v.ticked = None;
@@ -267,12 +272,39 @@ impl Workspace {
             ahead * axis(&["w", "up"], &["s", "down"]) + camera.right() * axis(&["d"], &["a"]);
         let run = if window.modifiers().shift { 2.5 } else { 1.0 };
         camera.eye += step.normalize_or_zero() * WALK_SPEED * run * time;
+        let rise = axis(&["e"], &["q"]);
+        if rise != 0.0 {
+            camera.eye.y = (camera.eye.y + rise * RISE_SPEED * run * time).clamp(low, high);
+        }
         window.request_animation_frame();
+    }
+
+    /// The lowest and highest place for the eyes on this floor, in metres.
+    fn headroom(&self) -> (f32, f32) {
+        let floor = self.editor.floor();
+        let base = (self.editor.project().floor_elevation(floor.id) / 1000.0) as f32;
+        let low = base + CLEARANCE;
+        (low, (base + (floor.height / 1000.0) as f32 - CLEARANCE).max(low))
+    }
+
+    /// Where the eyes are according to the settings, in metres.
+    fn eye_level(&self) -> f32 {
+        let (low, high) = self.headroom();
+        (low - CLEARANCE + (self.settings.eye_height / 1000.0) as f32).clamp(low, high)
+    }
+
+    /// Brings someone who is walking to the height in the settings.
+    pub(crate) fn stand_up(&mut self) {
+        let level = self.eye_level();
+        if let Some(camera) = &mut self.viewport.walk {
+            camera.eye.y = level;
+        }
     }
 
     /// Switches between looking from outside and walking inside.
     fn set_walking(&mut self, walking: bool, cx: &mut Context<Self>) {
         self.viewport.held.clear();
+        let level = self.eye_level();
         self.viewport.walk = walking.then(|| {
             let floor = self.editor.floor();
             let base = (self.editor.project().floor_elevation(floor.id) / 1000.0) as f32;
@@ -283,10 +315,10 @@ impl Workspace {
                 .and_then(|id| layout.room(id))
                 .or_else(|| layout.rooms.iter().max_by(|a, b| a.area.total_cmp(&b.area)));
             match (room, &self.viewport.scene) {
-                (Some(room), Some(scene)) => Camera::in_room(room, base, scene),
+                (Some(room), Some(scene)) => Camera::in_room(room, base, level - base, scene),
                 _ => {
                     let target = self.viewport.orbit.map_or(Vec3::ZERO, |o| o.target);
-                    let eye = Vec3::new(target.x, base + 1.6, target.z);
+                    let eye = Vec3::new(target.x, level, target.z);
                     Camera::new(eye, eye + Vec3::NEG_Z, Camera::INDOOR_FOV)
                 }
             }
@@ -443,7 +475,7 @@ impl Workspace {
             }
         });
         let outlines = ToolButton::new("outlines", IconName::Box, "Outlines")
-            .shortcut("E")
+            .when(!walking, |b| b.shortcut("E"))
             .active(self.settings.outlines)
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus, cx);

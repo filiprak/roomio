@@ -138,7 +138,7 @@ pub enum Action {
         /// Look towards this point of the plan
         #[arg(long, allow_hyphen_values = true)]
         toward: Option<String>,
-        /// Height of the camera above the floor
+        /// Height of the camera above the floor, with --room or --eye
         #[arg(long, default_value = "1.6m")]
         eye_height: String,
         /// From outside: direction to look in, degrees clockwise from the top of the plan
@@ -201,6 +201,9 @@ pub enum Action {
         /// is followed, 25 to 100; less is faster but not as sharp
         #[arg(long, value_parser = clap::value_parser!(u32).range(25..=100))]
         light_resolution: Option<u32>,
+        /// How high above the floor one starts to walk in 3D, 10cm to 3m
+        #[arg(long)]
+        eye_height: Option<String>,
     },
     /// Name, list and restore versions
     #[command(subcommand)]

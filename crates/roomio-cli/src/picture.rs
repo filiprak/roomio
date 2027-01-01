@@ -49,6 +49,7 @@ pub fn render(action: Action) -> Result<Output> {
     }
 
     let base = |id: Id| (project.floor_elevation(id) / 1000.0) as f32;
+    let up = (read.length(&eye_height)? / 1e3) as f32;
     let inside = match (&room, &eye) {
         (Some(room), _) => {
             let id = read.room(room)?;
@@ -58,13 +59,13 @@ pub fn render(action: Action) -> Result<Output> {
             Some(Camera::in_room(
                 layout.room(id).context("the room is gone")?,
                 base(floor.id),
+                up,
                 &scene,
             ))
         }
         (_, Some(eye)) => {
             let base = base(top.unwrap_or(project.floors[0].id));
             let at = |p: Pt, y: f32| Vec3::new((p.x / 1e3) as f32, base + y, (p.y / 1e3) as f32);
-            let up = (read.length(&eye_height)? / 1e3) as f32;
             let toward = read.point(toward.as_deref().unwrap_or_default())?;
             let (eye, toward) = (at(read.point(eye)?, up), at(toward, (up - 0.35).max(0.0)));
             Some(Camera::new(eye, toward, Camera::INDOOR_FOV))

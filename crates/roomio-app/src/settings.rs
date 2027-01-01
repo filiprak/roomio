@@ -5,23 +5,80 @@ use gpui::{
     AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
     Subscription, Window, div, prelude::FluentBuilder,
 };
-use gpui_component::WindowExt;
+use gpui_component::{
+    WindowExt,
+    input::{InputEvent, InputState},
+    notification::Notification,
+};
 use roomio_core::{Command, UnitSystem};
 use roomio_store::{Settings, Theme};
-use roomio_ui::{Segmented, chrome, field, hint, space, switch, text};
+use roomio_ui::{Segmented, chrome, field, hint, input, space, switch, text};
 
 /// Choices for the resolution of realistic light, in percent.
 const RESOLUTIONS: [u32; 4] = [25, 50, 75, 100];
 
 struct SettingsView {
     workspace: Entity<Workspace>,
-    _changes: Subscription,
+    eye_height: Entity<InputState>,
+    /// The height last put into the input by us.
+    shown: String,
+    _events: [Subscription; 2],
+}
+
+impl SettingsView {
+    fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let eye_height = cx.new(|cx| InputState::new(window, cx));
+        let changes = cx.observe_in(&workspace, window, |this, _, window, cx| {
+            this.show_height(window, cx);
+            cx.notify();
+        });
+        let typed = cx.subscribe_in(&eye_height, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.height_done(window, cx);
+            }
+        });
+        Self { workspace, eye_height, shown: String::new(), _events: [changes, typed] }
+    }
+
+    /// Brings the text field in line with the settings and units.
+    fn show_height(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.workspace.read(cx);
+        let units = workspace.editor.project().units;
+        let text = units.length(workspace.settings.eye_height);
+        if self.shown != text {
+            self.eye_height.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+            self.shown = text;
+        }
+    }
+
+    fn height_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.eye_height.read(cx).value().to_string();
+        if text == self.shown {
+            return;
+        }
+        let units = self.workspace.read(cx).editor.project().units;
+        let (low, high) = Settings::EYE_HEIGHTS.into_inner();
+        let height = units.parse_length(&text).map_err(|e| e.to_string()).and_then(|h| {
+            let range =
+                || format!("Choose between {} and {}", units.length(low), units.length(high));
+            Settings::EYE_HEIGHTS.contains(&h).then_some(h).ok_or_else(range)
+        });
+        match height {
+            Ok(h) => self
+                .workspace
+                .update(cx, |w, cx| w.change_settings(|s| s.eye_height = h, window, cx)),
+            Err(problem) => window.push_notification(Notification::error(problem), cx),
+        }
+        // Whatever happened, show what counts now.
+        self.shown.clear();
+        self.show_height(window, cx);
+    }
 }
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = self.workspace.read(cx);
-        let Settings { theme, grid, outlines, realistic, light_resolution } =
+        let Settings { theme, grid, outlines, realistic, light_resolution, .. } =
             workspace.settings.clone();
         let units = workspace.editor.project().units;
         let this = self.workspace.clone();
@@ -83,7 +140,9 @@ impl Render for SettingsView {
                             "Lower is faster, but still views in 3D are less sharp.",
                             cx,
                         ))
-                    }),
+                    })
+                    .child(field("Eye height", input(&self.eye_height), cx))
+                    .child(hint("When you start to walk in 3D. Q and E change it on the way.", cx)),
             )
             .child(
                 group("This project")
@@ -109,14 +168,14 @@ impl Workspace {
         // The dialog gives the focus back to whatever had it before.
         window.focus(&self.focus, cx);
         let workspace = cx.entity();
-        let view = cx.new(|cx| SettingsView {
-            _changes: cx.observe(&workspace, |_, _, cx| cx.notify()),
-            workspace,
-        });
+        let view = cx.new(|cx| SettingsView::new(workspace, window, cx));
         // The window's root may not be changed while this view is.
         window.defer(cx, move |window, cx| {
-            window
-                .open_dialog(cx, move |dialog, _, _| dialog.title("Settings").child(view.clone()));
+            view.update(cx, |view, cx| view.show_height(window, cx));
+            window.open_dialog(cx, move |dialog, _, _| {
+                // Enter is for the text field, there is nothing to confirm.
+                dialog.title("Settings").on_ok(|_, _, _| false).child(view.clone())
+            });
         });
     }
 }

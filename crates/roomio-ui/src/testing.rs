@@ -2,7 +2,8 @@
 //! touching the desktop.
 
 use gpui::{
-    AnyWindowHandle, App, Entity, HeadlessAppContext, InputEvent, Pixels, Render, Size, Window,
+    AnyWindowHandle, App, Entity, HeadlessAppContext, InputEvent, Keystroke, Pixels, Render, Size,
+    Window,
 };
 use image::RgbaImage;
 use std::sync::Arc;
@@ -35,6 +36,16 @@ impl Offscreen {
         self.cx.update_window(self.window, |_, window, cx| {
             window.draw(cx).clear(cx);
             window.dispatch_event(event, cx);
+        })?;
+        self.cx.run_until_parked();
+        Ok(())
+    }
+
+    /// Presses a key. Unlike [`Self::input`], this also types into text fields.
+    pub fn key(&mut self, keystroke: Keystroke) -> anyhow::Result<()> {
+        self.cx.update_window(self.window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_keystroke(keystroke, cx);
         })?;
         self.cx.run_until_parked();
         Ok(())

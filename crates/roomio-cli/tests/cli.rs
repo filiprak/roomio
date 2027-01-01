@@ -244,6 +244,21 @@ fn lamps_light_rooms_at_night() {
 }
 
 #[test]
+fn looks_at_a_room_from_any_height() {
+    let home = Home::new(&[]);
+    home.ok(&["room", "add", "@", "--size", "4m,3m", "--name", "Den"]);
+    let out = home.file.with_extension("png");
+    let picture = |height: &[&str]| {
+        let view = ["render", "@", out.to_str().unwrap(), "--size", "160x100", "--room", "den"];
+        home.ok(&[&view[..], height].concat());
+        image::open(&out).unwrap().into_rgb8()
+    };
+    let usual = picture(&[]);
+    assert!(usual == picture(&["--eye-height", "160cm"]));
+    assert!(usual != picture(&["--eye-height", "60cm"]));
+}
+
+#[test]
 fn remembers_settings() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| -> Value {
@@ -258,15 +273,23 @@ fn remembers_settings() {
     };
     let fresh = serde_json::json!(
         { "theme": "light", "grid": true, "outlines": false, "realistic": false,
-          "light_resolution": 100 });
+          "light_resolution": 100, "eye_height": 1600.0 });
     assert_eq!(run(&[]), fresh);
     run(&["--theme", "dark"]);
     run(&["--grid", "false"]);
     run(&["--outlines", "true"]);
     run(&["--realistic", "true"]);
     run(&["--light-resolution", "50"]);
+    run(&["--eye-height", "1.2m"]);
     let changed = serde_json::json!(
         { "theme": "dark", "grid": false, "outlines": true, "realistic": true,
-          "light_resolution": 50 });
+          "light_resolution": 50, "eye_height": 1200.0 });
+    assert_eq!(run(&[]), changed);
+    let high = Command::new(env!("CARGO_BIN_EXE_roomio"))
+        .env("XDG_CONFIG_HOME", dir.path())
+        .args(["settings", "--eye-height", "9m"])
+        .output()
+        .unwrap();
+    assert!(!high.status.success());
     assert_eq!(run(&[]), changed);
 }

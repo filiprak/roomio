@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use args::*;
 use clap::Parser;
 use roomio_core::{Command, Id, OpeningKind, Project, Pt, Report, UnitSystem, pt};
-use roomio_store::{Revision, SettingsFile, Store};
+use roomio_store::{Revision, Settings, SettingsFile, Store};
 use serde_json::{Value, json};
 use std::io::Read;
 use std::path::Path;
@@ -262,8 +262,8 @@ fn run(action: Action) -> Result<Output> {
         Action::Render { .. } => picture::render(action),
         Action::Undo { file, steps } => step(&file, steps, "Undone", Store::undo),
         Action::Redo { file, steps } => step(&file, steps, "Redone", Store::redo),
-        Action::Settings { theme, grid, outlines, realistic, light_resolution } => {
-            settings(theme, grid, outlines, realistic, light_resolution)
+        Action::Settings { theme, grid, outlines, realistic, light_resolution, eye_height } => {
+            settings(theme, grid, outlines, realistic, light_resolution, eye_height)
         }
         Action::Version(action) => version(action),
     }
@@ -275,10 +275,16 @@ fn settings(
     outlines: Option<bool>,
     realistic: Option<bool>,
     light_resolution: Option<u32>,
+    eye_height: Option<String>,
 ) -> Result<Output> {
+    // Settings belong to no project, so there are no units to go by.
+    let eye_height = eye_height.map(|h| UnitSystem::Metric.parse_length(&h)).transpose()?;
+    if eye_height.is_some_and(|h| !Settings::EYE_HEIGHTS.contains(&h)) {
+        bail!("the eye height has to be between 10 cm and 3 m");
+    }
     let file = SettingsFile::user();
     let switches = [grid, outlines, realistic];
-    let untouched = theme.is_none() && light_resolution.is_none();
+    let untouched = theme.is_none() && light_resolution.is_none() && eye_height.is_none();
     let settings = if untouched && switches.iter().all(Option::is_none) {
         file.load()?
     } else {
@@ -293,6 +299,7 @@ fn settings(
             s.outlines = outlines.unwrap_or(s.outlines);
             s.realistic = realistic.unwrap_or(s.realistic);
             s.light_resolution = light_resolution.unwrap_or(s.light_resolution);
+            s.eye_height = eye_height.unwrap_or(s.eye_height);
         })?
     };
     say(text::settings(&settings), serde_json::to_value(&settings)?)

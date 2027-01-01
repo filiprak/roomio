@@ -104,15 +104,18 @@ impl Orbit {
 impl Camera {
     /// Wide enough for a room without bending it.
     pub const INDOOR_FOV: f32 = 1.05;
-    const EYE_HEIGHT: f32 = 1.6;
-
     /// Stands in the corner of a room with the best view of it. `base` is the
-    /// height of the floor in metres.
-    pub fn in_room(room: &roomio_core::RoomShape, base: f32, scene: &roomio_io::Scene) -> Self {
+    /// height of the floor and `up` that of the eyes above it, in metres.
+    pub fn in_room(
+        room: &roomio_core::RoomShape,
+        base: f32,
+        up: f32,
+        scene: &roomio_io::Scene,
+    ) -> Self {
         let m = |p: roomio_core::Pt, y: f32| {
             Vec3::new((p.x / 1000.0) as f32, base + y, (p.y / 1000.0) as f32)
         };
-        let center = m(room.center, 1.15);
+        let center = m(room.center, up * 0.72);
         // Open doors and tall furniture can block a corner.
         let view = |c: &Self| -> f32 {
             (-3..=3)
@@ -127,10 +130,10 @@ impl Camera {
             .iter()
             .map(|p| *p + (room.center - *p).unit() * 450.0)
             .filter(|p| room.contains(*p))
-            .map(|p| Self::new(m(p, Self::EYE_HEIGHT), center, Self::INDOOR_FOV))
+            .map(|p| Self::new(m(p, up), center, Self::INDOOR_FOV))
             .max_by(|a, b| view(a).total_cmp(&view(b)))
             .unwrap_or_else(|| {
-                let eye = m(room.center, Self::EYE_HEIGHT);
+                let eye = m(room.center, up);
                 Self::new(eye, eye + Vec3::NEG_Z, Self::INDOOR_FOV)
             })
     }

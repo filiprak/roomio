@@ -1,8 +1,8 @@
 //! Uses the real window with mouse and keyboard, offscreen. Set ROOMIO_SHOTS
 //! to a directory to keep screenshots.
 use gpui::{
-    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, point, px, size,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, point, px, size,
 };
 use image::RgbaImage;
 use roomio_app::workspace;
@@ -36,7 +36,8 @@ const LAMP_MODEL: (f32, f32) = (150.0, 600.0);
 const DARK_BUTTON: (f32, f32) = (760.0, 178.0);
 /// There while realistic light is on.
 const QUARTER_BUTTON: (f32, f32) = (590.0, 312.0);
-const IMPERIAL_BUTTON: (f32, f32) = (760.0, 349.0);
+const HEIGHT_FIELD: (f32, f32) = (680.0, 302.0);
+const IMPERIAL_BUTTON: (f32, f32) = (760.0, 416.0);
 
 struct App {
     off: Offscreen,
@@ -130,12 +131,21 @@ impl App {
     fn key(&mut self, key: &str, modifiers: Modifiers) {
         let key_char = (key.len() == 1 && !modifiers.control).then(|| key.to_string());
         let keystroke = Keystroke { modifiers, key: key.into(), key_char };
-        self.off
-            .input(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
-            .unwrap();
+        self.off.key(keystroke).unwrap();
     }
     fn keys(&mut self, keys: &str) {
         keys.chars().for_each(|c| self.key(&c.to_string(), Modifiers::default()));
+    }
+    /// Holds a key for a quarter of a second.
+    fn hold(&mut self, key: &str) {
+        self.keys(key);
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(50));
+            let position = at(500.0, 500.0);
+            self.off.input(MouseMoveEvent { position, ..Default::default() }).unwrap();
+        }
+        let keystroke = Keystroke { key: key.into(), ..Default::default() };
+        self.off.input(KeyUpEvent { keystroke }).unwrap();
     }
     /// Waits until the 3D thread has nothing new to show.
     fn settle(&mut self) -> RgbaImage {
@@ -248,15 +258,23 @@ fn works_in_3d() {
     app.click(segments.x.into(), segments.y.into());
     let before = app.settle();
     app.shot("walk");
-    app.keys("w");
-    for _ in 0..5 {
-        std::thread::sleep(Duration::from_millis(50));
-        app.off.input(MouseMoveEvent { position: at(500.0, 500.0), ..Default::default() }).unwrap();
-    }
-    let keystroke = Keystroke { key: "w".into(), ..Default::default() };
-    app.off.input(KeyUpEvent { keystroke }).unwrap();
-    assert!(app.settle() != before, "W walks forward");
+    app.hold("w");
+    let walked = app.settle();
+    assert!(walked != before, "W walks forward");
     app.shot("walked");
+    app.hold("e");
+    let higher = app.settle();
+    assert!(higher != walked, "E goes up");
+    assert!(!app.settings().load().unwrap().outlines, "and does nothing else");
+    app.shot("higher");
+    app.hold("q");
+    assert!(app.settle() != higher, "Q goes down");
+
+    let before = app.settle();
+    app.settings().update(|s| s.eye_height = 600.0).unwrap();
+    app.off.cx.advance_clock(Duration::from_secs(1));
+    assert!(app.settle() != before, "a new height in the settings counts at once");
+    app.shot("low");
 }
 
 #[test]
@@ -458,6 +476,18 @@ fn settings_survive_a_restart() {
     app.settle();
     app.shot("settings-dark");
     assert_eq!(app.settings().load().unwrap().theme, Theme::Dark);
+    app.click(HEIGHT_FIELD.0, HEIGHT_FIELD.1);
+    app.key("a", Modifiers { control: true, ..Default::default() });
+    app.keys("9m");
+    app.key("enter", Modifiers::default());
+    assert_eq!(app.settings().load().unwrap().eye_height, 1600.0, "9 m is refused");
+    app.click(HEIGHT_FIELD.0, HEIGHT_FIELD.1);
+    app.key("a", Modifiers { control: true, ..Default::default() });
+    app.keys("120");
+    app.key("enter", Modifiers::default());
+    app.settle();
+    app.shot("settings-height");
+    assert_eq!(app.settings().load().unwrap().eye_height, 1200.0);
     app.click(IMPERIAL_BUTTON.0, IMPERIAL_BUTTON.1);
     assert_eq!(app.saved().units, UnitSystem::Imperial);
     app.key("escape", Modifiers::default());
@@ -465,7 +495,8 @@ fn settings_survive_a_restart() {
 
     // The keyboard is back with the plan.
     app.keys("g");
-    let saved = Settings { theme: Theme::Dark, grid: false, ..Default::default() };
+    let saved =
+        Settings { theme: Theme::Dark, grid: false, eye_height: 1200.0, ..Default::default() };
     assert_eq!(app.settings().load().unwrap(), saved);
 
     let mut app = app.restart();
