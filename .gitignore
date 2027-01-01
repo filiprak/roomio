@@ -1,0 +1,4 @@
+/target
+*.roomio-wal
+*.roomio-shm
+.claude/settings.local.json

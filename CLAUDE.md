@@ -1,0 +1,43 @@
+# Roomio
+
+Native Linux-first interior design app: draw an apartment plan in 2D, see it in
+3D, furnish it. Rust, GPUI for the interface, a separate wgpu engine for 3D.
+
+## Crates
+
+| Crate | Role | Must not depend on |
+|---|---|---|
+| `roomio-core` | Plan model, geometry, room detection, units, commands, undo | UI, GPU, disk |
+| `roomio-store` | `.roomio` SQLite file: autosave, history, versions, assets | UI, GPU |
+| `roomio-io` | Model/texture import, exports | UI, GPU |
+| `roomio-render` | wgpu engine, windowless; scene in, pixels out | UI |
+| `roomio-ui` | Design tokens, icons, components, gallery | domain crates |
+| `roomio-app` | Desktop app (`roomio-app`) | |
+| `roomio-cli` | `roomio` command for people and AI agents | UI |
+
+## Rules
+
+- **Every edit is a `Command`** in `roomio-core`. Never mutate a `Project`
+  from the app or CLI directly: undo, autosave and CLI parity depend on it.
+- A new feature is done when it works in the app **and** the CLI.
+- Lengths are `f64` millimetres, angles are degrees in the model. Plan axes: x right, y down.
+  3D axes: metres, y up, plan (x, y) maps to (x, z).
+- Convert units only at the edges, through `UnitSystem`. Metric is the default.
+- Rooms are derived from walls, never drawn or stored as geometry.
+- Colours, spacing and type come from `roomio-ui` tokens, never literals in the app.
+- GPUI can't embed GPU textures on Linux, so 3D frames are read back and painted
+  as images. Keep rendering off the UI thread.
+
+## Commands
+
+```sh
+cargo run -p roomio-app -- path/to/home.roomio
+cargo run -p roomio-cli -- --help
+cargo run -p roomio-ui --example gallery
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+```
+
+Tests, clippy and fmt must pass before each commit. Check visual changes by
+looking at a render or screenshot, not only by compiling.
