@@ -23,6 +23,9 @@ pub struct Project {
     pub materials: Vec<Material>,
     #[serde(default)]
     pub sun: Sun,
+    /// What is outside the windows.
+    #[serde(default)]
+    pub surroundings: Surroundings,
     #[serde(default = "default_facade")]
     pub facade: String,
     pub next_id: Id,
@@ -221,6 +224,61 @@ impl Default for Sun {
     }
 }
 
+impl Sun {
+    /// Lamps are on while the sun is lower than this.
+    const LAMPS: f64 = 8.0;
+
+    pub fn lamps_are_on(&self) -> bool {
+        self.altitude < Self::LAMPS
+    }
+
+    pub fn time(&self) -> Time {
+        match self.altitude {
+            a if a >= Self::LAMPS => Time::Day,
+            a if a > -6.0 => Time::Evening,
+            _ => Time::Night,
+        }
+    }
+}
+
+/// Times of the day to choose from, instead of setting the height of the sun.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Time {
+    Day,
+    Evening,
+    Night,
+}
+
+impl Time {
+    pub const ALL: [Self; 3] = [Self::Day, Self::Evening, Self::Night];
+
+    /// Height of the sun in degrees.
+    pub fn altitude(self) -> f64 {
+        match self {
+            Self::Day => Sun::default().altitude,
+            Self::Evening => 3.0,
+            Self::Night => -20.0,
+        }
+    }
+}
+
+/// What a home stands in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Surroundings {
+    /// Nothing but ground and sky.
+    #[default]
+    Open,
+    Garden,
+    City,
+    Sea,
+    Hills,
+}
+
+impl Surroundings {
+    pub const ALL: [Self; 5] = [Self::Open, Self::Garden, Self::City, Self::Sea, Self::Hills];
+}
+
 /// An image of an existing plan to trace over.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Underlay {
@@ -246,6 +304,7 @@ impl Project {
             models: Vec::new(),
             materials: Vec::new(),
             sun: Sun::default(),
+            surroundings: Surroundings::default(),
             facade: default_facade(),
             next_id: 2,
         }
@@ -336,5 +395,19 @@ impl Floor {
     }
     pub fn item(&self, id: Id) -> Option<&Item> {
         self.items.iter().find(|i| i.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_come_back_from_the_sun() {
+        for time in Time::ALL {
+            let sun = Sun { altitude: time.altitude(), ..Sun::default() };
+            assert_eq!(sun.time(), time);
+            assert_eq!(sun.lamps_are_on(), time != Time::Day);
+        }
     }
 }

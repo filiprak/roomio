@@ -7,6 +7,7 @@ mod camera;
 mod develop;
 mod gpu;
 mod outline;
+mod outside;
 mod renderer;
 mod tracer;
 mod unwrap;

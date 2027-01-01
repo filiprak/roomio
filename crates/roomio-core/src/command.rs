@@ -31,6 +31,10 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         altitude: Option<f64>,
     },
+    /// What is outside the windows.
+    SetSurroundings {
+        surroundings: Surroundings,
+    },
     AddFloor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -244,6 +248,7 @@ impl Command {
         match self {
             Self::SetProject { .. } => "Change project settings",
             Self::SetSun { .. } => "Move the sun",
+            Self::SetSurroundings { .. } => "Change surroundings",
             Self::AddFloor { .. } => "Add floor",
             Self::UpdateFloor { .. } => "Change floor",
             Self::AddWall { .. } => "Draw wall",
@@ -306,6 +311,7 @@ impl Project {
                     self.sun.altitude = within(a, -90.0, 90.0, "sun altitude")?;
                 }
             }
+            SetSurroundings { surroundings } => self.surroundings = surroundings,
             AddFloor { name, height } => {
                 let name = match name {
                     Some(n) => clean_name(&n)?,

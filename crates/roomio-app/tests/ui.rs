@@ -6,7 +6,7 @@ use gpui::{
 };
 use image::RgbaImage;
 use roomio_app::workspace;
-use roomio_core::{Command, Project, UnitSystem, pt};
+use roomio_core::{Command, Project, Surroundings, Time, UnitSystem, pt};
 use roomio_io::{Up, import};
 use roomio_store::{Settings, SettingsFile, Store, Theme};
 use roomio_ui::testing::Offscreen;
@@ -19,6 +19,10 @@ const SCALE_BUTTON: (f32, f32) = (1050.0, 418.0);
 
 /// Left of the cameras in the 3D view.
 const OUTLINES_BUTTON: (f32, f32) = (850.0, 72.0);
+
+/// In the panel on the right.
+const GARDEN_BUTTON: (f32, f32) = (1095.0, 567.0);
+const NIGHT_BUTTON: (f32, f32) = (1225.0, 710.0);
 
 /// In the settings dialog.
 const DARK_BUTTON: (f32, f32) = (760.0, 178.0);
@@ -243,6 +247,21 @@ fn works_in_3d() {
     app.off.input(KeyUpEvent { keystroke }).unwrap();
     assert!(app.settle() != before, "W walks forward");
     app.shot("walked");
+}
+
+#[test]
+fn time_and_surroundings_can_be_chosen() {
+    let mut app = App::start(include_str!("../../../examples/apartment.json"));
+    app.shot("panel");
+    app.click(GARDEN_BUTTON.0, GARDEN_BUTTON.1);
+    assert_eq!(app.saved().surroundings, Surroundings::Garden);
+    app.click(NIGHT_BUTTON.0, NIGHT_BUTTON.1);
+    assert_eq!(app.saved().sun.time(), Time::Night);
+    app.keys("3");
+    app.settle();
+    app.click(960.0, 70.0);
+    app.settle();
+    app.shot("night");
 }
 
 #[test]

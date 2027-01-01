@@ -3,7 +3,8 @@
 use crate::{Library, Model3d, Surface};
 use glam::{Mat4, Quat, Vec3};
 use roomio_core::solid::{self, Mesh, Role};
-use roomio_core::{Id, Item, Layout, Material, Project, Sun};
+use roomio_core::{Id, Item, Layout, Material, Project, Sun, Surroundings};
+use std::f32::consts::PI;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,11 +25,23 @@ pub struct Draw {
     pub transform: Mat4,
 }
 
+/// A round ceiling lamp that shines down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lamp {
+    pub center: Vec3,
+    pub radius: f32,
+    /// Linear light that leaves each spot of it.
+    pub light: Vec3,
+}
+
 /// Metres, y up. The plan's x and y become x and z.
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     pub draws: Vec<Draw>,
     pub sun: Sun,
+    pub surroundings: Surroundings,
+    /// Those that are on.
+    pub lamps: Vec<Lamp>,
     /// Box around everything; zero when there is nothing.
     pub min: Vec3,
     pub max: Vec3,
@@ -43,9 +56,11 @@ impl Scene {
         fetch: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> Self {
         let mut draws = Vec::new();
+        let mut lamps = Vec::new();
         for floor in &project.floors {
             let base = Vec3::Y * (project.floor_elevation(floor.id) / 1000.0) as f32;
-            for part in solid::floor_parts(project, floor, &Layout::of(floor)) {
+            let layout = Layout::of(floor);
+            for part in solid::floor_parts(project, floor, &layout) {
                 let mut surface = surface(project.material(&part.material), library, fetch);
                 if part.role == Role::Glass {
                     surface = Surface {
@@ -65,6 +80,13 @@ impl Scene {
                     surface,
                     transform: Mat4::from_translation(base),
                 });
+            }
+            for room in layout.rooms.iter().filter(|_| project.sun.lamps_are_on()) {
+                let ceiling = base + Vec3::Y * (floor.height / 1000.0) as f32;
+                let at = Vec3::new(room.center.x as f32, 0.0, room.center.y as f32) / 1000.0;
+                let (lamp, draw) = ceiling_lamp(ceiling + at, room.area, room.id, floor.id);
+                lamps.push(lamp);
+                draws.push(draw);
             }
             for item in &floor.items {
                 let asset = project.model(&item.model).map(|m| m.asset.clone());
@@ -89,7 +111,7 @@ impl Scene {
         if draws.is_empty() {
             (min, max) = (Vec3::ZERO, Vec3::ZERO);
         }
-        Self { draws, sun: project.sun, min, max }
+        Self { draws, sun: project.sun, surroundings: project.surroundings, lamps, min, max }
     }
 
     /// One model by itself, for its picture in the library.
@@ -107,6 +129,8 @@ impl Scene {
         Self {
             draws: draws.collect(),
             sun: Sun::default(),
+            surroundings: Surroundings::default(),
+            lamps: Vec::new(),
             min: Vec3::new(-w / 2.0, 0.0, -d / 2.0),
             max: Vec3::new(w / 2.0, h, d / 2.0),
         }
@@ -168,6 +192,51 @@ impl Scene {
             .collect();
         crate::glb::write(&placed)
     }
+}
+
+/// A flat lamp under a point of the ceiling, strong enough for a room of an area
+/// in square millimetres. Belongs to the ceiling, so it hides together with it.
+fn ceiling_lamp(at: Vec3, area: f64, room: Id, floor: Id) -> (Lamp, Draw) {
+    const RADIUS: f32 = 0.18;
+    const HEIGHT: f32 = 0.05;
+    const SIDES: u32 = 32;
+    let power = (area as f32 / 1e6 * 0.75).clamp(4.0, 30.0);
+    let light = Vec3::new(1.0, 0.89, 0.76) * power / (PI * RADIUS * RADIUS);
+    let mut mesh = Mesh::default();
+    let mut corner = |x: f32, y: f32, z: f32, normal: [f32; 3]| {
+        mesh.positions.push([x, y, z]);
+        mesh.normals.push(normal);
+        mesh.uvs.push([x, z]);
+    };
+    corner(0.0, -HEIGHT, 0.0, [0.0, -1.0, 0.0]);
+    for i in 0..=SIDES {
+        let (s, c) = (i as f32 / SIDES as f32 * 2.0 * PI).sin_cos();
+        let (x, z) = (c * RADIUS, s * RADIUS);
+        corner(x, -HEIGHT, z, [0.0, -1.0, 0.0]);
+        corner(x, -HEIGHT, z, [c, 0.0, s]);
+        corner(x, 0.0, z, [c, 0.0, s]);
+    }
+    for i in 0..SIDES {
+        let (a, b) = (1 + i * 3, 4 + i * 3);
+        mesh.indices.extend([0, a, b, a + 1, a + 2, b + 2, a + 1, b + 2, b + 1]);
+    }
+    let surface = Surface {
+        name: "lamp".into(),
+        color: [0.9; 3],
+        emissive: light.into(),
+        ..Default::default()
+    };
+    let draw = Draw {
+        object: room,
+        floor,
+        kind: Kind::Shell(Role::Ceiling),
+        name: format!("lamp {room}"),
+        mesh: Arc::new(mesh),
+        surface,
+        transform: Mat4::from_translation(at),
+    };
+    // A little lower than the mesh, or that would be in the way.
+    (Lamp { center: at - Vec3::Y * (HEIGHT + 0.002), radius: RADIUS, light }, draw)
 }
 
 /// Distance along a ray to the front of a triangle (Möller and Trumbore).

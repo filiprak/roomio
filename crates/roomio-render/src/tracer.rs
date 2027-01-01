@@ -4,6 +4,7 @@
 use crate::baker::Baker;
 use crate::bvh;
 use crate::develop::{Develop, Exposure};
+use crate::outside::{self, Ground};
 use crate::renderer::{Daylight, Options, daylight};
 use crate::{Camera, Frame, Gpu, Target, unwrap};
 use anyhow::{Result, ensure};
@@ -80,6 +81,13 @@ struct Window {
     normal: Vec4,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuLamp {
+    center: Vec4,
+    light: Vec4,
+}
+
 /// A scene as the shader wants it.
 struct Model {
     nodes: Vec<bvh::Node>,
@@ -118,6 +126,7 @@ pub struct Tracer {
     finish: wgpu::ComputePipeline,
     develop: Develop,
     view: wgpu::Buffer,
+    sampler: wgpu::Sampler,
     spacings: Vec<wgpu::Buffer>,
     pub(crate) baker: Baker,
     model_layout: wgpu::BindGroupLayout,
@@ -144,13 +153,14 @@ impl Default for Rows {
 fn plain_view(model: &GpuModel, size: [u32; 4]) -> View {
     let sun = model.scene.sun_direction();
     let Daylight { sun_color, sky, ground, .. } = daylight(sun.y);
+    let Ground { color, grain, fade } = outside::ground(model.scene.surroundings);
     View {
         sun: sun.extend(0.0),
-        sun_color: sun_color.extend(0.0),
-        sky: sky.extend(0.0),
-        ground: ground.extend(0.0),
+        sun_color: sun_color.extend(outside::glare(&model.scene)),
+        sky: sky.extend(grain),
+        ground: (ground * color).extend(fade),
         size,
-        counts: [model.windows, 0, 0, 0],
+        counts: [model.windows, model.scene.lamps.len() as u32, 0, 0],
         ..View::zeroed()
     }
 }
@@ -166,7 +176,8 @@ impl Tracer {
             })
         };
         let light_shader = shader("light", include_str!("light.wgsl"));
-        let trace_shader = shader("trace", include_str!("trace.wgsl"));
+        let trace_shader =
+            shader("trace", concat!(include_str!("trace.wgsl"), include_str!("outside.wgsl")));
         let denoise_shader = shader("denoise", include_str!("denoise.wgsl"));
 
         let layout = |label, types: &[wgpu::BindingType]| {
@@ -197,7 +208,16 @@ impl Tracer {
             format: LIGHT,
             view_dimension: wgpu::TextureViewDimension::D2,
         };
-        let model_layout = layout("model", &[uniform, read, read, read, read, read, read]);
+        let outside = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let filtering = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+        let model_layout = layout(
+            "model",
+            &[uniform, read, read, read, read, read, read, read, outside, filtering],
+        );
         let sums_layout = layout("sums", &[write; 3]);
         let round_layout = layout("round", &[write, write, uniform, picture]);
         let pipeline = |module, entry, groups: &[Option<&wgpu::BindGroupLayout>]| {
@@ -229,6 +249,13 @@ impl Tracer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let spacings = (0..=ROUNDS)
             .map(|i| {
                 let spacing = [(1u32 << i) >> 1, 0, 0, 0];
@@ -246,6 +273,7 @@ impl Tracer {
             finish: pipeline(&denoise_shader, "finish", &all),
             develop: Develop::new(d),
             view,
+            sampler,
             baker,
             spacings,
             model_layout,
@@ -433,6 +461,11 @@ impl Tracer {
             }))
         };
         let none = wgpu::BufferUsages::empty();
+        let lamps: Vec<GpuLamp> = scene
+            .lamps
+            .iter()
+            .map(|l| GpuLamp { center: l.center.extend(l.radius), light: l.light.extend(0.0) })
+            .collect();
         let material_buffer = buffer(
             "materials",
             bytemuck::cast_slice(&model.materials),
@@ -450,6 +483,9 @@ impl Tracer {
                 material_buffer.as_entire_binding(),
                 buffer("texels", bytemuck::cast_slice(&model.texels), none)?.as_entire_binding(),
                 buffer("windows", bytemuck::cast_slice(&model.windows), none)?.as_entire_binding(),
+                buffer("lamps", bytemuck::cast_slice(&lamps), none)?.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&self.gpu.outside(scene)),
+                wgpu::BindingResource::Sampler(&self.sampler),
             ],
         );
         Ok(GpuModel {
@@ -564,11 +600,13 @@ impl Model {
                 true => CUTOUT,
                 false => SOLID,
             };
+            let glows = s.emissive != [0.0; 3];
+            let is_lamp = (glows && matches!(draw.kind, Kind::Shell(_))) as u32 as f32;
             let material = materials.len() as u32;
             materials.push(Material {
                 color: Vec3::from(s.color).extend(s.alpha),
                 emissive: Vec3::from(s.emissive).extend(0.0),
-                params: Vec4::new(s.roughness, s.metallic, 1.0 / s.tile.max(1e-4), 0.0),
+                params: Vec4::new(s.roughness, s.metallic, 1.0 / s.tile.max(1e-4), is_lamp),
                 picture,
             });
             let mesh = &draw.mesh;
@@ -656,7 +694,7 @@ fn pack_normal(n: Vec3) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use roomio_core::{Command, Project};
+    use roomio_core::{Command, Project, Time};
     use roomio_io::Library;
 
     /// Brightness of each third of a picture from left to right.
@@ -669,10 +707,12 @@ mod tests {
         sums.map(|s| s * 3.0 / (frame.width * frame.height) as f32)
     }
 
-    fn apartment() -> (Arc<Scene>, Camera, Options) {
+    fn apartment(time: Time) -> (Arc<Scene>, Camera, Options) {
         let mut project = Project::new("Test");
         let commands = include_str!("../../../examples/apartment.json");
         project.apply(&serde_json::from_str::<Vec<Command>>(commands).unwrap()).unwrap();
+        let altitude = Some(time.altitude());
+        project.apply(&[Command::SetSun { azimuth: None, altitude }]).unwrap();
         let scene = Arc::new(Scene::build(&project, None, &mut Library::default(), &|_| None));
         let camera = Camera::new(Vec3::new(5.5, 1.6, 4.0), Vec3::new(1.0, 1.0, 0.5), 1.0);
         let o = Options { width: 96, height: 64, roof: true, sky: true, ..Default::default() };
@@ -681,7 +721,16 @@ mod tests {
 
     #[test]
     fn baked_light_looks_like_followed_light() {
-        let (scene, camera, o) = apartment();
+        compare(Time::Day);
+    }
+
+    #[test]
+    fn baked_light_looks_like_followed_light_at_night() {
+        compare(Time::Night);
+    }
+
+    fn compare(time: Time) {
+        let (scene, camera, o) = apartment(time);
         let gpu = Gpu::new().unwrap();
         let mut tracer = Tracer::on(gpu.clone());
         tracer.refine(&scene, &camera, &o, 400, Duration::from_secs(10)).unwrap();
@@ -700,7 +749,7 @@ mod tests {
     /// darker than waiting for light to find its way out.
     #[test]
     fn aiming_at_windows_does_not_change_the_light() {
-        let (scene, camera, o) = apartment();
+        let (scene, camera, o) = apartment(Time::Day);
         let mut tracer = Tracer::on(Gpu::new().unwrap());
         let mut look = |aim: bool| {
             tracer.refine(&scene, &camera, &o, 0, Duration::ZERO).unwrap();

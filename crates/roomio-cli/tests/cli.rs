@@ -203,6 +203,27 @@ fn renders_a_picture() {
 }
 
 #[test]
+fn changes_time_and_surroundings() {
+    let home = Home::new(&[]);
+    home.ok(&["room", "add", "@", "--size", "4m,3m", "--name", "Den"]);
+    let out = home.file.with_extension("png");
+    let look = || {
+        let view = ["render", "@", out.to_str().unwrap(), "--size", "160x100", "--eye"];
+        home.ok(&[&view[..], &["-4m,1m", "--toward", "-9m,1m"]].concat());
+        image::open(&out).unwrap().into_rgb8()
+    };
+    let brightness = |i: &image::RgbImage| i.pixels().map(|p| p.0[1] as u32).sum::<u32>();
+    let open = look();
+    home.ok(&["surroundings", "@", "garden"]);
+    let garden = look();
+    assert!(garden != open, "there are trees");
+    home.ok(&["sun", "@", "--time", "night"]);
+    assert!(brightness(&look()) * 3 < brightness(&garden), "it is dark outside");
+    home.ok(&["undo", "@", "--steps", "2"]);
+    assert_eq!(look(), open);
+}
+
+#[test]
 fn remembers_settings() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| -> Value {

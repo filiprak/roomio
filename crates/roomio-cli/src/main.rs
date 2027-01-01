@@ -237,8 +237,25 @@ fn run(action: Action) -> Result<Output> {
         Action::Material(MaterialAction::Rm { file, key }) => {
             edit(&file, |_| Ok(Command::RemoveMaterial { key }))
         }
-        Action::Sun { file, azimuth, altitude } => {
+        Action::Sun { file, azimuth, altitude, time } => {
+            let time = time.map(|t| match t {
+                args::Time::Day => roomio_core::Time::Day,
+                args::Time::Evening => roomio_core::Time::Evening,
+                args::Time::Night => roomio_core::Time::Night,
+            });
+            let altitude = altitude.or(time.map(|t| t.altitude()));
             edit(&file, |_| Ok(Command::SetSun { azimuth, altitude }))
+        }
+        Action::Surroundings { file, surroundings } => {
+            use roomio_core::Surroundings;
+            let surroundings = match surroundings {
+                args::Surroundings::Open => Surroundings::Open,
+                args::Surroundings::Garden => Surroundings::Garden,
+                args::Surroundings::City => Surroundings::City,
+                args::Surroundings::Sea => Surroundings::Sea,
+                args::Surroundings::Hills => Surroundings::Hills,
+            };
+            edit(&file, |_| Ok(Command::SetSurroundings { surroundings }))
         }
         Action::Render { .. } => picture::render(action),
         Action::Undo { file, steps } => step(&file, steps, "Undone", Store::undo),

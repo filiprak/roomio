@@ -31,7 +31,7 @@ struct Material {
     color: vec4f,
     // w: 1 if selected
     emissive: vec4f,
-    // roughness, metallic, 1 / tile
+    // roughness, metallic, 1 / tile, 1 if it is one of the lamps
     params: vec4f,
     // Where the picture starts, its width and height
     picture: vec4u,
@@ -46,12 +46,22 @@ struct Window {
     normal: vec4f,
 }
 
+/// A disc that shines down.
+struct Lamp {
+    // w: radius
+    center: vec4f,
+    light: vec4f,
+}
+
 @group(0) @binding(1) var<storage, read> nodes: array<Node>;
 @group(0) @binding(2) var<storage, read> triangles: array<Triangle>;
 @group(0) @binding(3) var<storage, read> looks: array<Look>;
 @group(0) @binding(4) var<storage, read> materials: array<Material>;
 @group(0) @binding(5) var<storage, read> texels: array<u32>;
 @group(0) @binding(6) var<storage, read> windows: array<Window>;
+@group(0) @binding(7) var<storage, read> lamps: array<Lamp>;
+@group(0) @binding(8) var outside_map: texture_2d<f32>;
+@group(0) @binding(9) var outside_sampler: sampler;
 
 const PI = 3.14159265;
 const FAR = 1e20;
@@ -259,11 +269,11 @@ fn present(i: u32, bary: vec2f) -> bool {
 }
 
 /// How much light gets through the leaf of a tree.
-fn through(first: u32, count: u32, o: vec3f, d: vec3f) -> f32 {
+fn through(first: u32, count: u32, o: vec3f, d: vec3f, limit: f32) -> f32 {
     var light = 1.0;
     for (var i = first; i < first + count; i++) {
         let m = meet(i, o, d);
-        if m.x <= 0.0 {
+        if m.x <= 0.0 || m.x >= limit {
             continue;
         }
         let kind = bitcast<u32>(triangles[i].b.w);
@@ -283,6 +293,11 @@ fn through(first: u32, count: u32, o: vec3f, d: vec3f) -> f32 {
 
 /// How much light arrives from outside in a direction, 0 to 1.
 fn open_sky(o: vec3f, d: vec3f) -> f32 {
+    return open_way(o, d, FAR);
+}
+
+/// How much light gets through up to a distance, 0 to 1.
+fn open_way(o: vec3f, d: vec3f, limit: f32) -> f32 {
     let inv = inverse_of(d);
     var light = 1.0;
     var stack: array<u32, 48>;
@@ -290,13 +305,13 @@ fn open_sky(o: vec3f, d: vec3f) -> f32 {
     var at = 0u;
     loop {
         let n = nodes[at];
-        let a = reach(n.min, n.max, o, inv, FAR) < FAR;
-        let b = reach(n.min2, n.max2, o, inv, FAR) < FAR;
+        let a = reach(n.min, n.max, o, inv, limit) < FAR;
+        let b = reach(n.min2, n.max2, o, inv, limit) < FAR;
         if a && n.count > 0u {
-            light *= through(n.index, n.count, o, d);
+            light *= through(n.index, n.count, o, d, limit);
         }
         if b && n.count2 > 0u {
-            light *= through(n.index2, n.count2, o, d);
+            light *= through(n.index2, n.count2, o, d, limit);
         }
         if light <= 0.0 {
             return 0.0;
@@ -322,17 +337,21 @@ fn open_sky(o: vec3f, d: vec3f) -> f32 {
 
 // --- Daylight ---------------------------------------------------------------
 
-/// Light from outside, on the way to a surface.
+/// Light from outside, on the way to a surface. Blurred, or small bright things
+/// would show as noise.
 fn surroundings(d: vec3f) -> vec3f {
-    let horizon = mix(view.sky.rgb, vec3f(dot(view.sky.rgb, vec3f(0.33))), 0.5) * 1.5;
-    let sky = mix(horizon, view.sky.rgb * 1.3, smoothstep(0.0, 0.5, d.y));
-    return mix(view.ground.rgb * 1.1, sky, smoothstep(-0.03, 0.01, d.y));
+    let c = outside(d, 5.0);
+    // Eyes get used to a tint of everything, such as from a lawn.
+    return mix(vec3f(brightness(c)), c, 0.45);
 }
 
 /// What the eye sees behind everything, including the shadow on the ground.
 fn background(o: vec3f, d: vec3f) -> vec3f {
     let show_sky = view.backdrop.w > 0.5;
-    let color = select(view.backdrop.rgb, surroundings(vec3f(d.x, abs(d.y), d.z)), show_sky);
+    var color = view.backdrop.rgb;
+    if show_sky {
+        color = outside(d, 0.0) * view.sun_color.w;
+    }
     if d.y >= -0.001 {
         return color;
     }
@@ -341,11 +360,52 @@ fn background(o: vec3f, d: vec3f) -> vec3f {
     if t > 0.0 {
         lit = open_sky(o + d * t + vec3f(0.0, SKIN, 0.0), sun_ray());
     }
-    let far = exp(-max(t, 0.0) * 0.012);
     if show_sky {
-        return mix(color, view.ground.rgb * (0.7 + 0.5 * lit), far);
+        let ground = view.ground.rgb * (0.7 + 0.5 * lit) * grain((o + d * t).xz, t, view.sky.w);
+        return mix(color, ground * view.sun_color.w, exp(-max(t, 0.0) * view.ground.w));
     }
-    return color * (1.0 - 0.22 * (1.0 - lit) * far);
+    return color * (1.0 - 0.22 * (1.0 - lit) * exp(-max(t, 0.0) * 0.012));
+}
+
+struct LampRay {
+    d: vec3f,
+    distance: f32,
+    // What arrives, if nothing is in the way
+    light: vec3f,
+}
+
+/// How much a lamp matters at a point, if nothing is in the way.
+fn lamp_strength(i: u32, p: vec3f) -> f32 {
+    let l = lamps[i];
+    let to = l.center.xyz - p;
+    let d2 = dot(to, to) + 0.01;
+    return l.center.w * l.center.w * l.light.g * (0.02 + max(to.y, 0.0) / sqrt(d2)) / d2;
+}
+
+/// Towards a random point of a lamp.
+fn lamp_ray(p: vec3f) -> LampRay {
+    var total = 0.0;
+    for (var i = 0u; i < view.counts.y; i++) {
+        total += lamp_strength(i, p);
+    }
+    var left = random() * total;
+    var pick = 0u;
+    for (; pick < view.counts.y - 1u; pick++) {
+        left -= lamp_strength(pick, p);
+        if left <= 0.0 {
+            break;
+        }
+    }
+    let l = lamps[pick];
+    let r = random2();
+    let radius = l.center.w;
+    let turn = vec2f(cos(2.0 * PI * r.y), sin(2.0 * PI * r.y)) * radius * sqrt(r.x);
+    let to = l.center.xyz + vec3f(turn.x, 0.0, turn.y) - p;
+    let d2 = max(dot(to, to), 1e-4);
+    let d = to / sqrt(d2);
+    let share = lamp_strength(pick, p) / max(total, 1e-20);
+    let light = l.light.rgb * max(d.y, 0.0) * PI * radius * radius / (d2 * max(share, 1e-6));
+    return LampRay(d, sqrt(d2), light);
 }
 
 /// Towards a random point of the sun.
@@ -594,7 +654,10 @@ fn follow(eye: vec3f, ray: vec3f, likely: f32) -> Sample {
             out.normal = n;
             out.distance = travelled;
         }
-        out.light += weight * m.emissive.rgb;
+        // Lamps are aimed at, so their light is counted already.
+        if m.params.w == 0.0 || direct {
+            out.light += weight * m.emissive.rgb;
+        }
 
         let start = p + side * SKIN;
         if view.sun_color.r > 0.0 {
@@ -611,6 +674,14 @@ fn follow(eye: vec3f, ray: vec3f, likely: f32) -> Sample {
             if dot(side, l) > 0.0 && likely > 0.0 && brightness(part) > 1e-6 {
                 let share = balance(likely, scatter_chance(s, v, l)) / likely;
                 out.light += tame(part * surroundings(l) * open_sky(start, l) * share, bounce);
+            }
+        }
+
+        if view.counts.y > 0u {
+            let lamp = lamp_ray(start);
+            let part = weight * reflected(s, v, lamp.d) * lamp.light;
+            if dot(side, lamp.d) > 0.0 && brightness(part) > 1e-6 {
+                out.light += tame(part * open_way(start, lamp.d, lamp.distance), bounce);
             }
         }
 
@@ -720,6 +791,13 @@ fn bake(@builtin(global_invocation_id) id: vec3u) {
         let even = dot(n, l) / PI;
         if even > 0.0 && likely > 0.0 && dot(side, l) > 0.0 {
             light += surroundings(l) * open_sky(start, l) * even * balance(likely, even) / likely;
+        }
+    }
+    if view.counts.y > 0u {
+        let lamp = lamp_ray(start);
+        let even = dot(n, lamp.d) / PI;
+        if even > 0.0 && lamp.light.g > 0.0 && dot(side, lamp.d) > 0.0 {
+            light += lamp.light * even * open_way(start, lamp.d, lamp.distance);
         }
     }
     let r = random2();

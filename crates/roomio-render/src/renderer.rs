@@ -3,6 +3,7 @@
 
 use crate::develop::{Develop, Exposure};
 use crate::outline::{self, LineVertex};
+use crate::outside::{self, Ground};
 use crate::{Camera, Frame, Gpu, Lightmap, Target};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -167,7 +168,12 @@ impl Renderer {
     /// Uses a graphics device that is already open.
     pub fn on(gpu: Gpu) -> Result<Self> {
         let d = &gpu.device;
-        let shader = d.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("shader.wgsl"), include_str!("outside.wgsl")).into(),
+            ),
+        });
 
         let globals = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -216,6 +222,8 @@ impl Renderer {
                 entry(1, fragment, comparison),
                 entry(2, both, float(true)),
                 entry(3, fragment, filtering),
+                entry(4, fragment, float(true)),
+                entry(5, fragment, filtering),
             ],
         );
         let picture_layout =
@@ -465,6 +473,7 @@ impl Renderer {
             }),
         );
 
+        let outside = self.gpu.outside(scene);
         let light_view = light.map_or(&self.no_light, |l| &l.view);
         let light_bind = crate::tracer::bind(
             d,
@@ -474,6 +483,8 @@ impl Renderer {
                 wgpu::BindingResource::Sampler(&self.shadow_sampler),
                 wgpu::BindingResource::TextureView(light_view),
                 wgpu::BindingResource::Sampler(&self.light_sampler),
+                wgpu::BindingResource::TextureView(&outside),
+                wgpu::BindingResource::Sampler(&self.sampler),
             ],
         );
 
@@ -753,7 +764,11 @@ fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, o: &Options) -> Glob
     let Daylight { day, sun_color, sky, ground } = daylight(sun.y);
     // Indoors, light has bounced off walls and floor and lost the blue of the sky.
     let level = 0.04 + 0.96 * day;
-    let (above, below) = if o.roof {
+    let Ground { color, grain, fade } = outside::ground(scene.surroundings);
+    let (above, below) = if !scene.lamps.is_empty() {
+        let glow = Vec3::new(0.68, 0.61, 0.53);
+        (glow * 0.9 + 0.1 * level, glow + 0.1 * level)
+    } else if o.roof {
         (Vec3::new(0.84, 0.82, 0.79) * level, Vec3::new(0.80, 0.76, 0.70) * level)
     } else {
         (Vec3::new(0.70, 0.73, 0.77) * level, Vec3::new(0.50, 0.48, 0.46) * level)
@@ -764,9 +779,9 @@ fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, o: &Options) -> Glob
         shadow,
         eye: camera.eye.extend(1.0),
         sun: sun.extend(2.0 * radius / SHADOW_SIZE as f32),
-        sun_color: sun_color.extend(0.0),
-        sky: sky.extend(0.0),
-        ground: ground.extend(0.0),
+        sun_color: sun_color.extend(outside::glare(scene)),
+        sky: sky.extend(grain),
+        ground: (ground * color).extend(fade),
         backdrop: Vec3::from(o.backdrop).extend(o.sky as u32 as f32),
         above: above.extend(0.0),
         below: below.extend(0.0),

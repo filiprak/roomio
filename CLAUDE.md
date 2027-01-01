@@ -27,6 +27,8 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
   the newest revision; the app polls `Store::refresh` for outside changes.
 - Preferences of the person go in `roomio_store::Settings` and the settings dialog; what belongs
   to a home (units, facade) stays in the `Project`.
+- Sky and surroundings are painted by `roomio-render/src/outside.rs` for the height of the sun.
+  Ceiling lamps are added by `Scene::build` when it is low; they are not stored.
 - Rooms are derived from walls, never drawn or stored as geometry.
 - Colours, spacing and type come from `roomio-ui` tokens, never literals in the app.
 - Files come in through `roomio_io::import`, used by the app and the CLI alike.

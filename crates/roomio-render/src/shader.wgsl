@@ -5,8 +5,11 @@ struct Globals {
     eye: vec4f,
     // xyz direction to the sun; w: size of a shadow map texel in metres
     sun: vec4f,
+    // w: brightness of the view from a window
     sun_color: vec4f,
+    // w: how uneven the ground is
     sky: vec4f,
+    // w: how soon it gives way to the painted distance
     ground: vec4f,
     // rgb: colour behind the model; w: 1 shows a sky instead
     backdrop: vec4f,
@@ -33,6 +36,8 @@ struct Instance {
 // Light that arrives at each spot, except straight from the sun
 @group(1) @binding(2) var lightmap: texture_2d<f32>;
 @group(1) @binding(3) var light_sampler: sampler;
+@group(1) @binding(4) var outside_map: texture_2d<f32>;
+@group(1) @binding(5) var outside_sampler: sampler;
 @group(2) @binding(0) var picture: texture_2d<f32>;
 @group(2) @binding(1) var picture_sampler: sampler;
 
@@ -135,12 +140,6 @@ fn reflect_light(n: vec3f, v: vec3f, l: vec3f, color: vec3f, rough: f32, metal: 
     return (diffuse + f * ggx * smith) * nl;
 }
 
-/// What the surroundings look like in a direction: sky above, ground below.
-fn surroundings(d: vec3f, blur: f32) -> vec3f {
-    let soft = 0.15 + blur;
-    return mix(g.ground.rgb, g.sky.rgb, smoothstep(-soft, soft, d.y));
-}
-
 fn ambient(d: vec3f, blur: f32) -> vec3f {
     let soft = 0.15 + blur;
     return mix(g.below.rgb, g.above.rgb, smoothstep(-soft, soft, d.y));
@@ -200,7 +199,7 @@ fn fs_glass(in: Varying) -> @location(0) vec4f {
     let is_lit = g.lines.w > 0.5;
     let pane = is_lit && inst.params.x < 0.15;
     let own = select(shade(in, inst.color.rgb * texel.rgb) * inst.color.a, vec3f(0.0), pane);
-    let outside = surroundings(reflect(-v, n), 0.1);
+    let outside = outside(reflect(-v, n), 3.0);
     let image = select(outside, in.average, is_lit && g.backdrop.w > 0.5);
     return vec4f(own + image * mirror, alpha);
 }
@@ -283,20 +282,19 @@ fn fs_backdrop(in: Screen) -> @location(0) vec4f {
     let show_sky = g.backdrop.w > 0.5;
     var color = g.backdrop.rgb;
     if show_sky {
-        let horizon = mix(g.sky.rgb, vec3f(dot(g.sky.rgb, vec3f(0.33))), 0.5) * 1.5;
-        color = mix(horizon, g.sky.rgb * 1.3, smoothstep(0.0, 0.5, d.y));
+        color = outside(d, 0.0);
     }
     if d.y < -0.001 {
         let t = (g.eye.y + 0.02) / -d.y;
         let at = g.eye.xyz + d * t;
         let lit = sunlight(at, vec3f(0.0, 1.0, 0.0));
-        let far = exp(-t * 0.012);
+        let far = exp(-t * select(0.012, g.ground.w, show_sky));
         if show_sky {
-            let ground = g.ground.rgb * (0.7 + 0.5 * lit);
+            let ground = g.ground.rgb * (0.7 + 0.5 * lit) * grain(at.xz, t, g.sky.w);
             color = mix(color, ground, far);
         } else {
             color *= 1.0 - 0.22 * (1.0 - lit) * far;
         }
     }
-    return vec4f(color, 0.0);
+    return vec4f(color * select(1.0, g.sun_color.w, show_sky), 0.0);
 }

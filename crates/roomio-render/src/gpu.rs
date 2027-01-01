@@ -1,5 +1,8 @@
 use anyhow::{Context, Result};
-use std::sync::mpsc;
+use glam::Vec3;
+use roomio_core::Surroundings;
+use roomio_io::Scene;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 /// Byte order matches what GPUI paints, so frames need no conversion.
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
@@ -27,6 +30,8 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub name: String,
+    /// The last painted surroundings, as both renderers show the same.
+    outside: Arc<Mutex<Option<(Surroundings, Vec3, wgpu::TextureView)>>>,
 }
 
 impl Gpu {
@@ -51,8 +56,22 @@ impl Gpu {
                 })
                 .await
                 .with_context(|| format!("could not open {}", info.name))?;
-            Ok(Self { device, queue, name: info.name })
+            Ok(Self { device, queue, name: info.name, outside: Default::default() })
         })
+    }
+
+    /// A picture of everything around a home, with more and more blurred copies.
+    pub(crate) fn outside(&self, scene: &Scene) -> wgpu::TextureView {
+        let (kind, sun) = (scene.surroundings, scene.sun_direction());
+        let mut last = self.outside.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*last {
+            Some((k, s, view)) if (*k, *s) == (kind, sun) => view.clone(),
+            _ => {
+                let view = crate::outside::paint(&self.device, &self.queue, kind, sun);
+                *last = Some((kind, sun, view.clone()));
+                view
+            }
+        }
     }
 }
 

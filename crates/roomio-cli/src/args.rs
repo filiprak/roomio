@@ -106,10 +106,15 @@ pub enum Action {
         /// Degrees clockwise from the top of the plan
         #[arg(long, allow_negative_numbers = true)]
         azimuth: Option<f64>,
-        /// Degrees above the horizon
+        /// Degrees above the horizon; lamps go on below 8
         #[arg(long, allow_negative_numbers = true)]
         altitude: Option<f64>,
+        /// Time of the day, instead of an altitude
+        #[arg(long, conflicts_with = "altitude")]
+        time: Option<Time>,
     },
+    /// Choose what is outside the windows
+    Surroundings { file: PathBuf, surroundings: Surroundings },
     /// Trace over an image of an existing plan
     #[command(subcommand)]
     PlanImage(PlanImageAction),
@@ -196,6 +201,23 @@ pub enum Action {
     /// Name, list and restore versions
     #[command(subcommand)]
     Version(VersionAction),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Time {
+    Day,
+    Evening,
+    Night,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Surroundings {
+    /// Nothing but ground and sky
+    Open,
+    Garden,
+    City,
+    Sea,
+    Hills,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

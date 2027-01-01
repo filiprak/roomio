@@ -13,8 +13,8 @@ use gpui_component::{
     notification::Notification,
     tooltip::Tooltip,
 };
-use roomio_core::{Command, Id, Material, OpeningKind};
-use roomio_ui::{Section, button, chrome, field, hint, input, palette, space};
+use roomio_core::{Command, Id, Material, OpeningKind, Surroundings, Time};
+use roomio_ui::{Section, Segmented, button, chrome, field, hint, input, palette, space};
 use std::rc::Rc;
 
 type Pick = Rc<dyn Fn(&str, &mut App)>;
@@ -295,6 +295,28 @@ impl Workspace {
             units: None,
             facade: Some(facade),
         });
+        let (now, outside) = (project.sun.time(), project.surroundings);
+        let this = cx.entity();
+        let time = Segmented::new("time", ["Day", "Evening", "Night"], now as usize)
+            .fill()
+            .on_select(move |i, window, cx| {
+                let altitude = Some(Time::ALL[i].altitude());
+                this.update(cx, |w, cx| {
+                    w.run(Command::SetSun { azimuth: None, altitude }, cx);
+                    w.report(window, cx);
+                });
+            });
+        let this = cx.entity();
+        let names = ["Open", "Garden", "City", "Sea", "Hills"];
+        let outside = Segmented::new("surroundings", names, outside as usize).fill().on_select(
+            move |i, window, cx| {
+                let surroundings = Surroundings::ALL[i];
+                this.update(cx, |w, cx| {
+                    w.run(Command::SetSurroundings { surroundings }, cx);
+                    w.report(window, cx);
+                });
+            },
+        );
         div()
             .child(Section::new("Project").child(self.row("Name", Prop::ProjectName, cx)))
             .child(
@@ -305,10 +327,20 @@ impl Workspace {
             )
             .child(self.plan_image_section(cx))
             .child(
+                Section::new("Surroundings")
+                    .child(outside)
+                    .child(hint("Seen through the windows while walking.", cx)),
+            )
+            .child(
                 Section::new("Sunlight")
+                    .child(time)
                     .child(self.row("Direction", Prop::SunAzimuth, cx))
                     .child(self.row("Height", Prop::SunAltitude, cx))
-                    .child(hint("Direction 0° is the top of the plan, 90° the right.", cx)),
+                    .child(hint(
+                        "Direction 0° is the top of the plan, 90° the right. \
+                         Lamps go on when the sun is low.",
+                        cx,
+                    )),
             )
             .child(Section::new("Outside walls").child(self.swatches(
                 "facade",
