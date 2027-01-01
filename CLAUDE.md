@@ -9,7 +9,7 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 |---|---|---|
 | `roomio-core` | Plan model, geometry, room detection, units, commands | UI, GPU, disk |
 | `roomio-store` | `.roomio` SQLite file: autosave, undo history, versions, assets | UI, GPU |
-| `roomio-io` | Model/texture import, exports | UI, GPU |
+| `roomio-io` | Model/texture import, `Scene` (project as meshes), exports | UI, GPU, store |
 | `roomio-render` | wgpu engine, windowless; scene in, pixels out | UI |
 | `roomio-ui` | Design tokens, icons, components, gallery | domain crates |
 | `roomio-app` | Desktop app (`roomio-app`) | |

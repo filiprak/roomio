@@ -8,6 +8,7 @@ pub mod layout;
 mod model;
 mod report;
 pub mod snap;
+pub mod solid;
 pub mod units;
 
 pub use command::{Command, CommandError, WALL_THICKNESS};

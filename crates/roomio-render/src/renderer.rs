@@ -1,0 +1,723 @@
+//! The real-time renderer: one shadow map for the sun, a lit pass with
+//! multisampling, then tone mapping into a [`Frame`].
+
+use crate::{Camera, Frame, Gpu, OUTPUT_FORMAT, Target};
+use anyhow::Result;
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3, Vec4};
+use roomio_core::Id;
+use roomio_core::solid::{Mesh, Role};
+use roomio_io::{Draw, Kind, Picture, Scene};
+use std::collections::HashMap;
+use std::sync::Arc;
+use wgpu::util::DeviceExt;
+
+const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const SHADOW: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const SHADOW_SIZE: u32 = 4096;
+const SAMPLES: u32 = 4;
+
+const LIGHT_TARGET: [Option<wgpu::ColorTargetState>; 1] = [Some(wgpu::ColorTargetState {
+    format: LIGHT,
+    blend: None,
+    write_mask: wgpu::ColorWrites::ALL,
+})];
+const GLASS_TARGET: [Option<wgpu::ColorTargetState>; 1] = [Some(wgpu::ColorTargetState {
+    format: LIGHT,
+    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+    write_mask: wgpu::ColorWrites::ALL,
+})];
+
+/// What a picture should show besides the scene and camera.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Options {
+    pub width: u32,
+    pub height: u32,
+    /// Ceilings are there and keep the sun out. Off for views from above.
+    pub roof: bool,
+    /// Sky and ground around the building instead of a plain backdrop.
+    pub sky: bool,
+    /// Plain backdrop, linear light.
+    pub backdrop: [f32; 3],
+    pub highlight: Option<Id>,
+    /// Brightness in photographic stops.
+    pub exposure: f32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 800,
+            roof: false,
+            sky: false,
+            backdrop: [0.90, 0.92, 0.92],
+            highlight: None,
+            exposure: 0.0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Globals {
+    view_proj: Mat4,
+    inverse: Mat4,
+    shadow: Mat4,
+    eye: Vec4,
+    sun: Vec4,
+    sun_color: Vec4,
+    sky: Vec4,
+    ground: Vec4,
+    backdrop: Vec4,
+    above: Vec4,
+    below: Vec4,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Instance {
+    model: Mat4,
+    normal: Mat4,
+    color: Vec4,
+    params: Vec4,
+    emissive: Vec4,
+}
+
+struct GpuMesh {
+    /// Keeps the address, which is the cache key, from being reused.
+    _source: Arc<Mesh>,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+}
+
+struct GpuPicture {
+    _source: Option<Arc<Picture>>,
+    bind: wgpu::BindGroup,
+}
+
+struct Targets {
+    output: Target,
+    light: wgpu::TextureView,
+    resolved: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    develop: wgpu::BindGroup,
+}
+
+pub struct Renderer {
+    gpu: Gpu,
+    solid: wgpu::RenderPipeline,
+    glass: wgpu::RenderPipeline,
+    backdrop: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+    develop: wgpu::RenderPipeline,
+    globals: wgpu::Buffer,
+    exposure: wgpu::Buffer,
+    scene_layout: wgpu::BindGroupLayout,
+    shadow_bind: wgpu::BindGroup,
+    shadow_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    meshes: HashMap<usize, GpuMesh>,
+    pictures: HashMap<usize, GpuPicture>,
+    targets: Option<Targets>,
+}
+
+/// Cache key of the plain white picture used by surfaces without one.
+const WHITE: usize = 0;
+
+impl Renderer {
+    pub fn new() -> Result<Self> {
+        let gpu = Gpu::new()?;
+        let d = &gpu.device;
+        let shader = d.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let develop_shader = d.create_shader_module(wgpu::include_wgsl!("develop.wgsl"));
+
+        let buffer = |label, size| {
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let globals = buffer("globals", size_of::<Globals>() as u64);
+        let exposure = buffer("exposure", 16);
+
+        let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        };
+        let uniform = wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let storage = wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let texture = |sample_type| wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        let fragment = wgpu::ShaderStages::FRAGMENT;
+        let scene_layout = layout("scene", &[entry(0, both, uniform), entry(1, both, storage)]);
+        let comparison = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison);
+        let filtering = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+        let shadow_layout = layout(
+            "shadow",
+            &[
+                entry(0, fragment, texture(wgpu::TextureSampleType::Depth)),
+                entry(1, fragment, comparison),
+            ],
+        );
+        let float = |filterable| texture(wgpu::TextureSampleType::Float { filterable });
+        let picture_layout =
+            layout("picture", &[entry(0, fragment, float(true)), entry(1, fragment, filtering)]);
+        let develop_layout =
+            layout("develop", &[entry(0, fragment, float(false)), entry(1, fragment, uniform)]);
+
+        let pipeline_layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
+            d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: groups,
+                immediate_size: 0,
+            })
+        };
+        let lit =
+            pipeline_layout(&[Some(&scene_layout), Some(&shadow_layout), Some(&picture_layout)]);
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+        let vertices = [Some(wgpu::VertexBufferLayout {
+            array_stride: 32,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &attributes,
+        })];
+        let pass = |label: &str,
+                    layout: &wgpu::PipelineLayout,
+                    (vs, fs): (&str, Option<&str>),
+                    buffers: bool,
+                    cull: Option<wgpu::Face>,
+                    depth: wgpu::DepthStencilState,
+                    samples: u32| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: if buffers { &vertices } else { &[] },
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
+                depth_stencil: Some(depth),
+                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+                fragment: fs.map(|fs| wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: if fs == "fs_glass" { &GLASS_TARGET } else { &LIGHT_TARGET },
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let depth = |write, compare, format| wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(write),
+            depth_compare: Some(compare),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let back = Some(wgpu::Face::Back);
+        use wgpu::CompareFunction::{Always, GreaterEqual, LessEqual};
+        let solid = pass(
+            "solid",
+            &lit,
+            ("vs_main", Some("fs_main")),
+            true,
+            back,
+            depth(true, GreaterEqual, DEPTH),
+            SAMPLES,
+        );
+        let glass = pass(
+            "glass",
+            &lit,
+            ("vs_main", Some("fs_glass")),
+            true,
+            back,
+            depth(false, GreaterEqual, DEPTH),
+            SAMPLES,
+        );
+        let backdrop = pass(
+            "backdrop",
+            &lit,
+            ("vs_screen", Some("fs_backdrop")),
+            false,
+            None,
+            depth(false, Always, DEPTH),
+            SAMPLES,
+        );
+        let shadow = pass(
+            "shadow",
+            &pipeline_layout(&[Some(&scene_layout)]),
+            ("vs_shadow", None),
+            true,
+            None,
+            depth(true, LessEqual, SHADOW),
+            1,
+        );
+        let develop = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("develop"),
+            layout: Some(&pipeline_layout(&[Some(&develop_layout)])),
+            vertex: wgpu::VertexState {
+                module: &develop_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &develop_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(OUTPUT_FORMAT.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let shadow_view = texture_view(d, "shadow", SHADOW_SIZE, SHADOW_SIZE, SHADOW, 1);
+        let shadow_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(LessEqual),
+            ..Default::default()
+        });
+        let shadow_bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow"),
+            layout: &shadow_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ],
+        });
+        let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        Ok(Self {
+            solid,
+            glass,
+            backdrop,
+            shadow,
+            develop,
+            globals,
+            exposure,
+            scene_layout,
+            shadow_bind,
+            shadow_view,
+            sampler,
+            meshes: HashMap::new(),
+            pictures: HashMap::new(),
+            targets: None,
+            gpu,
+        })
+    }
+
+    pub fn device_name(&self) -> &str {
+        &self.gpu.name
+    }
+
+    /// Takes a picture. Blocks until it is finished.
+    pub fn render(&mut self, scene: &Scene, camera: &Camera, o: &Options) -> Result<Frame> {
+        self.upload(scene);
+        self.resize(o.width, o.height);
+        let targets = self.targets.as_ref().expect("made by resize");
+        let (d, queue) = (&self.gpu.device, &self.gpu.queue);
+
+        let is_ceiling = |x: &Draw| x.kind == Kind::Shell(Role::Ceiling);
+        let mut draws: Vec<&Draw> =
+            scene.draws.iter().filter(|x| o.roof || !is_ceiling(x)).collect();
+        // Solid things first, then see-through ones from far to near.
+        let far = |x: &Draw| {
+            let p = x.mesh.positions.first().copied().unwrap_or_default();
+            x.transform.transform_point3(p.into()).distance(camera.eye)
+        };
+        let clear = |x: &&Draw| x.surface.alpha < 1.0;
+        draws.sort_by(|a, b| {
+            clear(a).cmp(&clear(b)).then_with(|| {
+                if clear(a) { far(b).total_cmp(&far(a)) } else { std::cmp::Ordering::Equal }
+            })
+        });
+        let first_clear = draws.iter().position(clear).unwrap_or(draws.len()) as u32;
+        let mut instances: Vec<Instance> = draws
+            .iter()
+            .map(|x| {
+                let s = &x.surface;
+                let selected = o.highlight == Some(x.object) && o.highlight.is_some();
+                Instance {
+                    model: x.transform,
+                    normal: x.transform.inverse().transpose(),
+                    color: Vec3::from(s.color).extend(s.alpha),
+                    params: Vec4::new(
+                        s.roughness,
+                        s.metallic,
+                        1.0 / s.tile.max(1e-4),
+                        selected as u32 as f32,
+                    ),
+                    emissive: Vec3::from(s.emissive).extend(0.0),
+                }
+            })
+            .collect();
+        if instances.is_empty() {
+            instances.push(Instance::zeroed()); // a buffer cannot be empty
+        }
+        let instances = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("instances"),
+            contents: bytemuck::cast_slice(&instances),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let scene_bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene"),
+            layout: &self.scene_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
+            ],
+        });
+
+        let view_proj = camera.matrix(targets.output.width as f32 / targets.output.height as f32);
+        queue.write_buffer(
+            &self.globals,
+            0,
+            bytemuck::bytes_of(&globals(scene, camera, view_proj, o)),
+        );
+        let exposure = Vec4::splat(2f32.powf(o.exposure));
+        queue.write_buffer(&self.exposure, 0, bytemuck::bytes_of(&exposure));
+
+        let mut encoder = d.create_command_encoder(&Default::default());
+        let draw = |pass: &mut wgpu::RenderPass, range: std::ops::Range<u32>, pictures: bool| {
+            for i in range {
+                let x = draws[i as usize];
+                let Some(mesh) = self.meshes.get(&address(&x.mesh)) else { continue };
+                if pictures {
+                    let key = x.surface.picture.as_ref().map_or(WHITE, address);
+                    pass.set_bind_group(2, &self.pictures[&key].bind, &[]);
+                }
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.count, 0, i..i + 1);
+            }
+        };
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow"),
+                depth_stencil_attachment: Some(depth_attachment(&self.shadow_view, 1.0)),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.shadow);
+            pass.set_bind_group(0, &scene_bind, &[]);
+            draw(&mut pass, 0..first_clear, false);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("light"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.light,
+                    depth_slice: None,
+                    resolve_target: Some(&targets.resolved),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(depth_attachment(&targets.depth, 0.0)),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &scene_bind, &[]);
+            pass.set_bind_group(1, &self.shadow_bind, &[]);
+            pass.set_bind_group(2, &self.pictures[&WHITE].bind, &[]);
+            pass.set_pipeline(&self.backdrop);
+            pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.solid);
+            draw(&mut pass, 0..first_clear, true);
+            pass.set_pipeline(&self.glass);
+            draw(&mut pass, first_clear..draws.len() as u32, true);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("develop"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.output.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Default::default(),
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.develop);
+            pass.set_bind_group(0, &targets.develop, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        targets.output.finish(&self.gpu, encoder)
+    }
+
+    /// Copies new meshes and pictures to the GPU and frees unused ones.
+    fn upload(&mut self, scene: &Scene) {
+        let d = &self.gpu.device;
+        let used: std::collections::HashSet<usize> = scene
+            .draws
+            .iter()
+            .flat_map(|x| {
+                [Some(address(&x.mesh)), x.surface.picture.as_ref().map(address)]
+                    .into_iter()
+                    .flatten()
+            })
+            .collect();
+        self.meshes.retain(|k, _| used.contains(k));
+        self.pictures.retain(|k, _| *k == WHITE || used.contains(k));
+        for x in &scene.draws {
+            self.meshes.entry(address(&x.mesh)).or_insert_with(|| {
+                let m = &x.mesh;
+                let vertices: Vec<[f32; 8]> = (0..m.positions.len())
+                    .map(|i| {
+                        let ([a, b, c], [d, e, f], [g, h]) =
+                            (m.positions[i], m.normals[i], m.uvs[i]);
+                        [a, b, c, d, e, f, g, h]
+                    })
+                    .collect();
+                let buffer = |contents, usage| {
+                    d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("mesh"),
+                        contents,
+                        usage,
+                    })
+                };
+                GpuMesh {
+                    _source: m.clone(),
+                    vertices: buffer(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
+                    indices: buffer(bytemuck::cast_slice(&m.indices), wgpu::BufferUsages::INDEX),
+                    count: m.indices.len() as u32,
+                }
+            });
+        }
+        let pictures = scene.draws.iter().filter_map(|x| x.surface.picture.as_ref());
+        for source in std::iter::once(None).chain(pictures.map(Some)) {
+            let key = source.map_or(WHITE, address);
+            if !self.pictures.contains_key(&key) {
+                let bind = match source {
+                    Some(p) => self.picture(p.width, p.height, &p.rgba),
+                    None => self.picture(1, 1, &[255; 4]),
+                };
+                self.pictures.insert(key, GpuPicture { _source: source.cloned(), bind });
+            }
+        }
+    }
+
+    fn picture(&self, width: u32, height: u32, rgba: &[u8]) -> wgpu::BindGroup {
+        let levels = mipmaps(width, height, rgba);
+        let all: Vec<u8> = levels.concat();
+        let texture = self.gpu.device.create_texture_with_data(
+            &self.gpu.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("picture"),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: levels.len() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &all,
+        );
+        self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("picture"),
+            layout: &self.solid.get_bind_group_layout(2),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &texture.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        let max = self.gpu.device.limits().max_texture_dimension_2d;
+        let (width, height) = (width.clamp(1, max), height.clamp(1, max));
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| (t.output.width, t.output.height) == (width, height))
+        {
+            return;
+        }
+        let d = &self.gpu.device;
+        let resolved = texture_view(d, "resolved", width, height, LIGHT, 1);
+        let develop = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("develop"),
+            layout: &self.develop.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&resolved),
+                },
+                wgpu::BindGroupEntry { binding: 1, resource: self.exposure.as_entire_binding() },
+            ],
+        });
+        self.targets = Some(Targets {
+            output: Target::new(&self.gpu, width, height),
+            light: texture_view(d, "light", width, height, LIGHT, SAMPLES),
+            resolved,
+            depth: texture_view(d, "depth", width, height, DEPTH, SAMPLES),
+            develop,
+        });
+    }
+}
+
+fn address<T>(x: &Arc<T>) -> usize {
+    Arc::as_ptr(x) as usize
+}
+
+fn texture_view(
+    d: &wgpu::Device,
+    label: &str,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+    samples: u32,
+) -> wgpu::TextureView {
+    d.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: if samples > 1 {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+        } else {
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+        },
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+    .create_view(&Default::default())
+}
+
+fn depth_attachment(
+    view: &wgpu::TextureView,
+    clear: f32,
+) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    wgpu::RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(wgpu::Operations {
+            load: wgpu::LoadOp::Clear(clear),
+            store: wgpu::StoreOp::Store,
+        }),
+        stencil_ops: None,
+    }
+}
+
+fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, o: &Options) -> Globals {
+    let sun = scene.sun_direction();
+    let (center, radius) = (scene.center(), scene.radius() * 1.05);
+    let up = if sun.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
+    let shadow = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.0, 4.0 * radius)
+        * Mat4::look_at_rh(center + sun * 2.0 * radius, center, up);
+    // The lower the sun, the weaker and redder it gets; below the horizon the
+    // sky only keeps a trace of light.
+    let height = sun.y;
+    let day = smoothstep(-0.12, 0.25, height);
+    let warm = smoothstep(0.0, 0.5, height);
+    let sun_color = Vec3::new(1.0, 0.72 + 0.22 * warm, 0.45 + 0.42 * warm)
+        * 3.6
+        * smoothstep(-0.02, 0.2, height);
+    let sky = Vec3::new(0.02, 0.03, 0.06).lerp(Vec3::new(0.62, 0.70, 0.80), day);
+    let ground = Vec3::new(0.02, 0.02, 0.025).lerp(Vec3::new(0.46, 0.44, 0.41), day);
+    // Indoors, light has bounced off walls and floor and lost the blue of the sky.
+    let level = 0.04 + 0.96 * day;
+    let (above, below) = if o.roof {
+        (Vec3::new(0.84, 0.82, 0.79) * level, Vec3::new(0.80, 0.76, 0.70) * level)
+    } else {
+        (Vec3::new(0.70, 0.73, 0.77) * level, Vec3::new(0.50, 0.48, 0.46) * level)
+    };
+    Globals {
+        view_proj,
+        inverse: view_proj.inverse(),
+        shadow,
+        eye: camera.eye.extend(1.0),
+        sun: sun.extend(2.0 * radius / SHADOW_SIZE as f32),
+        sun_color: sun_color.extend(0.0),
+        sky: sky.extend(0.0),
+        ground: ground.extend(0.0),
+        backdrop: Vec3::from(o.backdrop).extend(o.sky as u32 as f32),
+        above: above.extend(0.0),
+        below: below.extend(0.0),
+    }
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The picture at full size, half size, and so on down to one pixel.
+fn mipmaps(width: u32, height: u32, rgba: &[u8]) -> Vec<Vec<u8>> {
+    let mut levels = vec![rgba.to_vec()];
+    let (mut w, mut h) = (width as usize, height as usize);
+    while w > 1 || h > 1 {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let last = &levels[levels.len() - 1];
+        let mut next = Vec::with_capacity(nw * nh * 4);
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let at = |dx: usize, dy: usize| {
+                        let (px, py) = ((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
+                        last[(py * w + px) * 4 + c] as u32
+                    };
+                    next.push(((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8);
+                }
+            }
+        }
+        levels.push(next);
+        (w, h) = (nw, nh);
+    }
+    levels
+}

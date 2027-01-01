@@ -109,6 +109,42 @@ pub enum Action {
         #[arg(long, allow_negative_numbers = true)]
         altitude: Option<f64>,
     },
+    /// Take a picture of the project in 3D
+    ///
+    /// Shows the whole building from above, unless --room or --eye puts the
+    /// camera inside.
+    Render {
+        file: PathBuf,
+        /// Where to write the PNG
+        output: PathBuf,
+        /// Pixels, e.g. 1600x1000
+        #[arg(long, default_value = "1600x1000")]
+        size: String,
+        /// Stand in a corner of this room (id or name)
+        #[arg(long, conflicts_with = "eye")]
+        room: Option<String>,
+        /// Stand at this point of the plan
+        #[arg(long, allow_hyphen_values = true, requires = "toward")]
+        eye: Option<String>,
+        /// Look towards this point of the plan
+        #[arg(long, allow_hyphen_values = true)]
+        toward: Option<String>,
+        /// Height of the camera above the floor
+        #[arg(long, default_value = "1.6m")]
+        eye_height: String,
+        /// From outside: direction to look in, degrees clockwise from the top of the plan
+        #[arg(long, default_value_t = -30.0, allow_negative_numbers = true)]
+        direction: f32,
+        /// From outside: degrees to look down; 90 is straight from above
+        #[arg(long, default_value_t = 50.0)]
+        down: f32,
+        /// Brightness in photographic stops
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        exposure: f32,
+        /// Show floors up to this one (id or name); all if left out
+        #[arg(long)]
+        floor: Option<String>,
+    },
     /// Undo the last edit
     Undo {
         file: PathBuf,

@@ -12,7 +12,11 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
+glam.workspace = true
+image.workspace = true
 roomio-core.workspace = true
+roomio-io.workspace = true
+roomio-render.workspace = true
 roomio-store.workspace = true
 schemars = "1"
 serde.workspace = true

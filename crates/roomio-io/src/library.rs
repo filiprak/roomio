@@ -1,0 +1,61 @@
+//! Finds and remembers decoded models and pictures.
+
+use crate::{Model3d, Picture, load_glb};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Files that ship with the program.
+fn builtin(name: &str) -> Option<&'static [u8]> {
+    Some(match name.strip_prefix(roomio_core::catalog::BUILTIN)? {
+        "sofa.glb" => include_bytes!("../assets/sofa.glb"),
+        "table.glb" => include_bytes!("../assets/table.glb"),
+        "oak.png" => include_bytes!("../assets/oak.png"),
+        "tile.png" => include_bytes!("../assets/tile.png"),
+        _ => return None,
+    })
+}
+
+/// Decoded assets by name. Assets never change, so entries stay valid; an
+/// asset that cannot be read is remembered as missing.
+#[derive(Default, Clone)]
+pub struct Library {
+    models: HashMap<String, Option<Arc<Model3d>>>,
+    pictures: HashMap<String, Option<Arc<Picture>>>,
+}
+
+impl Library {
+    /// `fetch` gets the bytes of an asset stored in the project.
+    pub fn model(
+        &mut self,
+        name: &str,
+        fetch: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Option<Arc<Model3d>> {
+        self.models
+            .entry(name.into())
+            .or_insert_with(|| {
+                let model = match builtin(name) {
+                    Some(data) => load_glb(data),
+                    None => load_glb(&fetch(name)?),
+                };
+                model.ok().map(Arc::new)
+            })
+            .clone()
+    }
+
+    pub fn picture(
+        &mut self,
+        name: &str,
+        fetch: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Option<Arc<Picture>> {
+        self.pictures
+            .entry(name.into())
+            .or_insert_with(|| {
+                let picture = match builtin(name) {
+                    Some(data) => Picture::decode(data),
+                    None => Picture::decode(&fetch(name)?),
+                };
+                picture.ok().map(Arc::new)
+            })
+            .clone()
+    }
+}

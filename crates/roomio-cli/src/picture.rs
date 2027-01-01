@@ -1,0 +1,90 @@
+//! `roomio render`.
+
+use crate::args::Action;
+use crate::{Output, Reader, say};
+use anyhow::{Context, Result, bail};
+use glam::Vec3;
+use roomio_core::{Id, Layout, Pt};
+use roomio_io::{Library, Scene};
+use roomio_render::{Camera, Options, Orbit, Renderer};
+use roomio_store::Store;
+use serde_json::json;
+
+pub fn render(action: Action) -> Result<Output> {
+    let Action::Render {
+        file,
+        output,
+        size,
+        room,
+        eye,
+        toward,
+        eye_height,
+        direction,
+        down,
+        exposure,
+        floor,
+    } = action
+    else {
+        bail!("not a render action")
+    };
+    let store = Store::open(&file)?;
+    let project = store.project();
+    let read = Reader(project);
+    let (width, height) = size
+        .split_once('x')
+        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        .filter(|(w, h): &(u32, u32)| (16..=8192).contains(w) && (16..=8192).contains(h))
+        .with_context(|| format!("'{size}' is not a picture size like 1600x1000"))?;
+    let top: Option<Id> = floor.map(|f| read.floor_named(&f)).transpose()?;
+    let fetch = |name: &str| store.asset(name).ok();
+    let scene = Scene::build(project, top, &mut Library::default(), &fetch);
+    if scene.draws.is_empty() {
+        bail!("there is nothing to show yet; add a room first");
+    }
+
+    let base = |id: Id| (project.floor_elevation(id) / 1000.0) as f32;
+    let inside = match (&room, &eye) {
+        (Some(room), _) => {
+            let id = read.room(room)?;
+            let floor = project.floors.iter().find(|f| f.room(id).is_some());
+            let floor = floor.context("the room is gone")?;
+            let layout = Layout::of(floor);
+            Some(Camera::in_room(
+                layout.room(id).context("the room is gone")?,
+                base(floor.id),
+                &scene,
+            ))
+        }
+        (_, Some(eye)) => {
+            let base = base(top.unwrap_or(project.floors[0].id));
+            let at = |p: Pt, y: f32| Vec3::new((p.x / 1e3) as f32, base + y, (p.y / 1e3) as f32);
+            let up = (read.length(&eye_height)? / 1e3) as f32;
+            let toward = read.point(toward.as_deref().unwrap_or_default())?;
+            let (eye, toward) = (at(read.point(eye)?, up), at(toward, (up - 0.35).max(0.0)));
+            Some(Camera::new(eye, toward, Camera::INDOOR_FOV))
+        }
+        _ => None,
+    };
+    let camera = inside.unwrap_or_else(|| {
+        let mut orbit = Orbit::around(scene.center(), scene.radius(), width as f32 / height as f32);
+        orbit.yaw = direction.to_radians();
+        orbit.pitch = 0.0;
+        orbit.turn(0.0, -down.to_radians());
+        orbit.camera()
+    });
+    let options = Options {
+        width,
+        height,
+        roof: inside.is_some(),
+        sky: inside.is_some(),
+        exposure,
+        ..Default::default()
+    };
+    let frame = Renderer::new()?.render(&scene, &camera, &options)?;
+    image::save_buffer(&output, &frame.to_rgba(), width, height, image::ColorType::Rgba8)
+        .with_context(|| format!("cannot write {}", output.display()))?;
+    say(
+        format!("Wrote {} ({width} × {height})", output.display()),
+        json!({ "file": output, "width": width, "height": height }),
+    )
+}

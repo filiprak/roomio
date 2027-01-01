@@ -1,4 +1,5 @@
 mod args;
+mod picture;
 mod text;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -256,6 +257,7 @@ fn run(action: Action) -> Result<Output> {
         Action::Sun { file, azimuth, altitude } => {
             edit(&file, |_| Ok(Command::SetSun { azimuth, altitude }))
         }
+        Action::Render { .. } => picture::render(action),
         Action::Undo { file, steps } => step(&file, steps, "Undone", Store::undo),
         Action::Redo { file, steps } => step(&file, steps, "Redone", Store::redo),
         Action::Version(action) => version(action),
