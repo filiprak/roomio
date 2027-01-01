@@ -1,11 +1,12 @@
 mod args;
+mod files;
 mod picture;
 mod text;
 
 use anyhow::{Context, Result, anyhow, bail};
 use args::*;
 use clap::Parser;
-use roomio_core::{Command, Id, Material, OpeningKind, Project, Pt, Report, UnitSystem, pt};
+use roomio_core::{Command, Id, OpeningKind, Project, Pt, Report, UnitSystem, pt};
 use roomio_store::{Revision, Store};
 use serde_json::{Value, json};
 use std::io::Read;
@@ -225,32 +226,14 @@ fn run(action: Action) -> Result<Output> {
             })
         }),
         Action::Rm { file, ids } => edit(&file, |_| Ok(Command::Remove { ids })),
-        Action::Models { file } => {
-            let store = Store::open(&file)?;
-            let models: Vec<_> = store.project().all_models().collect();
-            say(text::models(&models, store.project().units), serde_json::to_value(&models)?)
-        }
+        Action::Model(action) => files::model(action),
+        Action::PlanImage(action) => files::plan_image(action),
         Action::Material(MaterialAction::List { file }) => {
             let store = Store::open(&file)?;
             let materials: Vec<_> = store.project().all_materials().collect();
             say(text::materials(&materials), serde_json::to_value(&materials)?)
         }
-        Action::Material(MaterialAction::Add { file, key, color, name, roughness, metallic }) => {
-            edit(&file, |r| {
-                // Redefining keeps a texture that was imported for it.
-                let old = r.0.materials.iter().find(|m| m.key == key);
-                let material = Material {
-                    name: name.or(old.map(|m| m.name.clone())).unwrap_or_else(|| key.clone()),
-                    texture: old.and_then(|m| m.texture.clone()),
-                    tile: old.map_or(1000.0, |m| m.tile),
-                    key,
-                    color,
-                    roughness,
-                    metallic,
-                };
-                Ok(Command::SetMaterial { material })
-            })
-        }
+        Action::Material(add @ MaterialAction::Add { .. }) => files::add_material(add),
         Action::Material(MaterialAction::Rm { file, key }) => {
             edit(&file, |_| Ok(Command::RemoveMaterial { key }))
         }

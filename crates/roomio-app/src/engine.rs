@@ -2,8 +2,9 @@
 
 use roomio_core::{Id, Project};
 use roomio_io::{Library, Scene};
-use roomio_render::{Camera, Frame, Options, Renderer};
+use roomio_render::{Camera, Frame, Options, Orbit, Renderer};
 use roomio_store::Store;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -26,15 +27,30 @@ impl PartialEq for Job {
     }
 }
 
-pub struct Picture {
-    pub frame: Frame,
-    /// What the picture shows, for finding out what was clicked.
-    pub scene: Arc<Scene>,
+/// A small picture of a model or texture for the library.
+pub struct Preview {
+    pub asset: String,
+    pub file: PathBuf,
+    /// Linear light.
+    pub backdrop: [f32; 3],
+}
+
+pub enum Picture {
+    View {
+        frame: Frame,
+        /// What the picture shows, for finding out what was clicked.
+        scene: Arc<Scene>,
+    },
+    Preview {
+        asset: String,
+        frame: Frame,
+    },
 }
 
 #[derive(Default)]
 struct Mailbox {
     job: Option<Job>,
+    previews: VecDeque<Preview>,
     closed: bool,
 }
 
@@ -63,7 +79,20 @@ impl Engine {
                 };
                 let mut library = Library::default();
                 let mut built: Option<(Arc<Project>, Id, Arc<Scene>)> = None;
-                while let Some(job) = next(&shared) {
+                while let Some(task) = next(&shared) {
+                    let job = match task {
+                        Task::View(job) => job,
+                        Task::Preview(p) => {
+                            let Some(frame) = preview(&p, &mut renderer, &mut library) else {
+                                continue;
+                            };
+                            let picture = Picture::Preview { asset: p.asset, frame };
+                            if send.send_blocking(Ok(picture)).is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                    };
                     let scene = match &built {
                         Some((p, f, scene)) if Arc::ptr_eq(p, &job.project) && *f == job.floor => {
                             scene.clone()
@@ -79,7 +108,7 @@ impl Engine {
                     };
                     let picture = renderer
                         .render(&scene, &job.camera, &job.options)
-                        .map(|frame| Picture { frame, scene })
+                        .map(|frame| Picture::View { frame, scene })
                         .map_err(|e| format!("3D stopped working: {e:#}"));
                     if send.send_blocking(picture).is_err() {
                         return;
@@ -90,10 +119,36 @@ impl Engine {
         (Self { mailbox }, receive)
     }
 
+    pub fn preview(&self, preview: Preview) {
+        self.mailbox.0.lock().unwrap().previews.push_back(preview);
+        self.mailbox.1.notify_one();
+    }
+
     pub fn request(&self, job: Job) {
         self.mailbox.0.lock().unwrap().job = Some(job);
         self.mailbox.1.notify_one();
     }
+}
+
+enum Task {
+    View(Job),
+    Preview(Preview),
+}
+
+fn preview(p: &Preview, renderer: &mut Renderer, library: &mut Library) -> Option<Frame> {
+    let fetch = |name: &str| Store::open(&p.file).ok()?.asset(name).ok();
+    if !p.asset.ends_with(".glb") {
+        let small = library.picture(&p.asset, &fetch)?.thumbnail(64);
+        let mut bgra = small.rgba;
+        bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+        return Some(Frame { width: small.width, height: small.height, bgra });
+    }
+    let scene = Scene::of_model(&*library.model(&p.asset, &fetch)?);
+    let (width, height) = (384, 256);
+    let mut orbit = Orbit::around(scene.center(), scene.radius_exact(), 1.5);
+    (orbit.yaw, orbit.pitch) = (-0.6, -0.4);
+    let options = Options { width, height, backdrop: p.backdrop, ..Default::default() };
+    renderer.render(&scene, &orbit.camera(), &options).ok()
 }
 
 impl Drop for Engine {
@@ -103,14 +158,17 @@ impl Drop for Engine {
     }
 }
 
-fn next((mailbox, bell): &(Mutex<Mailbox>, Condvar)) -> Option<Job> {
+fn next((mailbox, bell): &(Mutex<Mailbox>, Condvar)) -> Option<Task> {
     let mut m = mailbox.lock().unwrap();
     loop {
         if m.closed {
             return None;
         }
         if let Some(job) = m.job.take() {
-            return Some(job);
+            return Some(Task::View(job));
+        }
+        if let Some(preview) = m.previews.pop_front() {
+            return Some(Task::Preview(preview));
         }
         m = bell.wait(m).unwrap();
     }

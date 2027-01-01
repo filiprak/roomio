@@ -13,10 +13,7 @@ pub struct FrameImage {
 
 impl FrameImage {
     pub fn set(&mut self, frame: Frame, cx: &mut App) {
-        let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra) else {
-            return;
-        };
-        let next = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+        let Some(next) = render_image(frame.width, frame.height, frame.bgra) else { return };
         if let Some(old) = self.current.replace(next) {
             cx.drop_image(old, None);
         }
@@ -25,6 +22,12 @@ impl FrameImage {
     pub fn get(&self) -> Option<Arc<RenderImage>> {
         self.current.clone()
     }
+}
+
+/// Wraps pixels, in the blue-green-red-alpha order GPUI wants.
+pub fn render_image(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
+    let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
 /// Paints an image stretched over `bounds`.

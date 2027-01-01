@@ -23,6 +23,25 @@ impl Picture {
         Ok(Self::shrink(image))
     }
 
+    /// A small square version for showing in the interface.
+    pub fn thumbnail(&self, size: u32) -> Self {
+        let image = image::RgbaImage::from_raw(self.width, self.height, self.rgba.clone())
+            .expect("pictures have all their pixels");
+        let small = image::DynamicImage::from(image).resize_to_fill(
+            size,
+            size,
+            image::imageops::FilterType::Triangle,
+        );
+        Self { width: size, height: size, rgba: small.into_rgba8().into_raw() }
+    }
+
+    /// Width and height as stored, before any shrinking.
+    pub fn dimensions(data: &[u8]) -> Result<[u32; 2]> {
+        let reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
+        let (w, h) = reader.into_dimensions()?;
+        Ok([w, h])
+    }
+
     fn shrink(image: image::DynamicImage) -> Self {
         let image = if image.width().max(image.height()) > MAX_PICTURE {
             image.resize(MAX_PICTURE, MAX_PICTURE, image::imageops::FilterType::Triangle)

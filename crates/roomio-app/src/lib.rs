@@ -3,6 +3,7 @@
 pub mod editor;
 mod engine;
 pub mod frame;
+mod imports;
 mod inspector;
 mod plan;
 mod recent;

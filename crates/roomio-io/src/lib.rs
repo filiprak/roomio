@@ -2,6 +2,7 @@
 //! textures coming in, 3D scenes and exported files going out.
 
 pub mod glb;
+pub mod import;
 mod library;
 mod model;
 mod scene;

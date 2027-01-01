@@ -23,6 +23,8 @@ pub enum Tool {
     Opening(OpeningKind),
     /// Placing the furniture model with this key.
     Place(String),
+    /// Marking a known distance on the plan image.
+    Scale,
 }
 
 /// Where on the plan the window is looking.
@@ -97,6 +99,8 @@ pub struct Editor {
     pub snap: Option<Snapped>,
     /// Start of the wall or room being drawn.
     pub start: Option<Pt>,
+    /// Second point of the distance being marked on the plan image.
+    pub end: Option<Pt>,
     /// A measurement typed while drawing.
     pub typed: String,
     pub grid: bool,
@@ -123,6 +127,7 @@ impl Editor {
             view: View { center: pt(0.0, 0.0), scale: 0.1, size: pt(800.0, 600.0) },
             snap: None,
             start: None,
+            end: None,
             typed: String::new(),
             grid: true,
             problem: None,
@@ -192,6 +197,7 @@ impl Editor {
     pub fn cancel(&mut self) -> bool {
         let busy = self.start.is_some() || self.press.is_some();
         self.start = None;
+        self.end = None;
         self.press = None;
         self.typed.clear();
         self.snap = None;
@@ -294,7 +300,11 @@ impl Editor {
             .walls
             .iter()
             .flat_map(|w| [w.a, w.b])
-            .chain(floor.items.iter().flat_map(Item::footprint));
+            .chain(floor.items.iter().flat_map(Item::footprint))
+            .chain(floor.underlay.iter().flat_map(|u| {
+                let [w, h] = u.pixels.map(|v| v as f64 * u.mm_per_px);
+                [u.at, u.at + pt(w, h)]
+            }));
         let (lo, hi) = geom::bounds(points).unwrap_or((pt(0.0, 0.0), pt(8000.0, 6000.0)));
         let extent = hi - lo;
         self.view.center = lo.lerp(hi, 0.5);
@@ -333,7 +343,12 @@ impl Editor {
             Drag::Draw
         };
         self.press = Some(Press { screen, plan, last: screen, moved: false, drag });
-        if !pan && matches!(self.tool, Tool::Room | Tool::Wall) && self.start.is_none() {
+        if !pan && self.tool == Tool::Scale && self.end.take().is_some() {
+            self.start = None;
+            self.hover(plan);
+        }
+        let draws = matches!(self.tool, Tool::Room | Tool::Wall | Tool::Scale);
+        if !pan && draws && self.start.is_none() {
             self.start = self.snap.as_ref().map(|s| s.at);
         }
     }
@@ -562,6 +577,11 @@ impl Editor {
                 self.snap = snapped;
                 self.propose_drawing();
             }
+            Tool::Scale => {
+                // Snapping would get in the way of hitting a drawn line.
+                let at = self.end.unwrap_or(p);
+                self.snap = Some(Snapped { at, guides: Vec::new(), on_corner: false });
+            }
             Tool::Opening(kind) => {
                 let reach = 3.0 * GRAB / self.view.scale;
                 let Some(floor) = self.store.project().floor(self.floor) else { return };
@@ -662,7 +682,7 @@ impl Editor {
 
     /// A character typed on the plan. Returns whether it was used.
     pub fn type_char(&mut self, c: char) -> bool {
-        if self.start.is_none() || !matches!(self.tool, Tool::Room | Tool::Wall) {
+        if self.start.is_none() || !matches!(self.tool, Tool::Room | Tool::Wall | Tool::Scale) {
             return false;
         }
         let wanted = c.is_ascii_digit()
@@ -685,7 +705,9 @@ impl Editor {
 
     /// Enter finishes what is being drawn.
     pub fn enter(&mut self) {
-        if self.start.is_some() {
+        if self.tool == Tool::Scale {
+            self.finish_scale();
+        } else if self.start.is_some() {
             self.propose_drawing();
             self.finish_drawing();
         }
@@ -705,6 +727,15 @@ impl Editor {
                 self.tool = Tool::Select;
                 self.selection = ids.first().copied();
             }
+            Tool::Scale => {
+                self.hover(p);
+                let far = |a: Pt, b: Pt| a.dist(b) * self.view.scale > CLICK;
+                if let (Some(a), Some(s)) = (self.start, &self.snap)
+                    && far(a, s.at)
+                {
+                    self.end = Some(s.at);
+                }
+            }
             Tool::Room | Tool::Wall => {
                 self.hover(p);
                 // The first click only sets the start, unless it was a drag.
@@ -714,6 +745,25 @@ impl Editor {
                     self.finish_drawing();
                 }
             }
+        }
+    }
+
+    /// Scales the plan image so that the marked distance has the typed length.
+    fn finish_scale(&mut self) {
+        let (Some(from), Some(snap)) = (self.start, &self.snap) else { return };
+        let to = self.end.unwrap_or(snap.at);
+        let length = match self.project().units.parse_length(&self.typed) {
+            Ok(length) => length,
+            Err(e) => {
+                self.problem = Some(e.to_string());
+                return;
+            }
+        };
+        let floor = Some(self.floor);
+        self.commit(vec![Command::CalibrateUnderlay { floor, from, to, length }]);
+        if self.problem.is_none() {
+            self.set_tool(Tool::Select);
+            self.zoom_to_fit();
         }
     }
 
@@ -989,5 +1039,35 @@ mod tests {
             .unwrap();
         assert!(d.e.refresh());
         assert_eq!(d.floor().walls.len(), 1);
+    }
+
+    #[test]
+    fn a_known_distance_scales_the_plan_image() {
+        let mut d = desk();
+        let underlay = roomio_core::Underlay {
+            asset: "x.png".into(),
+            pixels: [1000, 500],
+            at: pt(0.0, 0.0),
+            mm_per_px: 10.0,
+            opacity: 0.5,
+        };
+        d.e.commit(vec![Command::SetUnderlay { floor: None, underlay: Some(underlay) }]);
+        d.e.set_tool(Tool::Scale);
+        d.click(1000., 1000.);
+        d.click(3000., 1000.);
+        "4m".chars().for_each(|c| assert!(d.e.type_char(c)));
+        d.e.enter();
+        assert_eq!(d.e.problem, None);
+        // 200 pixels are 4 m now.
+        assert!((d.floor().underlay.as_ref().unwrap().mm_per_px - 20.0).abs() < 1e-6);
+        assert_eq!(d.e.tool, Tool::Select);
+
+        // A mistyped length is explained and can be corrected.
+        d.e.set_tool(Tool::Scale);
+        d.click(1000., 1000.);
+        d.click(3000., 1000.);
+        d.e.enter();
+        assert!(d.e.problem.is_some());
+        assert_eq!(d.e.tool, Tool::Scale);
     }
 }

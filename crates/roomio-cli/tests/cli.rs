@@ -143,3 +143,45 @@ fn schema_lists_every_command() {
         assert!(text.contains(op), "{op}");
     }
 }
+
+#[test]
+fn imports_models_textures_and_plans() {
+    let home = Home::new(&[]);
+    let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../roomio-io/assets");
+    let (sofa, oak) = (format!("{assets}/sofa.glb"), format!("{assets}/oak.png"));
+
+    let v = home.ok(&["model", "add", "@", &sofa, "--name", "My sofa"]);
+    assert_eq!(v["model"]["key"], "sofa-2", "the name of the built-in one is taken");
+    assert_eq!(v["model"]["size"], serde_json::json!([2100.0, 900.0, 800.0]));
+    home.ok(&["item", "add", "@", "sofa-2", "--at", "1m,1m"]);
+    assert!(home.fails(&["model", "rm", "@", "sofa-2"]).contains("still placed"));
+
+    home.ok(&["material", "add", "@", "parquet", "--texture", &oak, "--tile", "1.2m"]);
+    let list = home.ok(&["material", "list", "@"]);
+    let parquet = list.as_array().unwrap().iter().find(|m| m["key"] == "parquet").unwrap();
+    assert_eq!(parquet["tile"], 1200.0);
+    assert!(parquet["texture"].is_string());
+
+    // 512 of 1024 pixels are 4 m, so the image is 8 m wide.
+    home.ok(&["plan-image", "set", "@", &oak]);
+    let scale = ["--from", "256,0", "--to", "768,0", "--length", "4m", "--pixels"];
+    home.ok(&[&["plan-image", "scale", "@"], &scale[..]].concat());
+    home.ok(&["plan-image", "rm", "@"]);
+    assert!(home.fails(&[&["plan-image", "scale", "@"], &scale[..]].concat()).contains("image"));
+}
+
+#[test]
+fn renders_a_picture() {
+    let home = Home::new(&[]);
+    let out = home.file.with_extension("png");
+    let out = out.to_str().unwrap();
+    assert!(home.fails(&["render", "@", out]).contains("nothing to show"));
+    home.ok(&["room", "add", "@", "--size", "4m,3m", "--name", "Den"]);
+    for view in [&["--room", "den"][..], &["--down", "90"]] {
+        home.ok(&[&["render", "@", out, "--size", "320x200"], view].concat());
+        let image = image::open(out).unwrap().into_rgb8();
+        assert_eq!(image.dimensions(), (320, 200));
+        let first = image.get_pixel(0, 0);
+        assert!(image.pixels().any(|p| p != first), "the picture is not empty");
+    }
+}

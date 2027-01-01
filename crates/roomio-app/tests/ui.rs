@@ -6,12 +6,16 @@ use gpui::{
 };
 use image::RgbaImage;
 use roomio_app::workspace;
-use roomio_core::{Command, Project};
+use roomio_core::{Command, Project, pt};
+use roomio_io::{Up, import};
 use roomio_store::Store;
 use roomio_ui::testing::Offscreen;
 use std::path::PathBuf;
 use std::sync::Once;
 use std::time::Duration;
+
+/// Where "Set scale" is when nothing is selected.
+const SCALE_BUTTON: (f32, f32) = (1050.0, 394.0);
 
 struct App {
     off: Offscreen,
@@ -26,6 +30,9 @@ fn at(x: f32, y: f32) -> Point<Pixels> {
 
 impl App {
     fn start(commands: &str) -> Self {
+        Self::prepared(commands, |_| {})
+    }
+    fn prepared(commands: &str, prepare: impl FnOnce(&mut Store)) -> Self {
         static ENV: Once = Once::new();
         // SAFETY: every test waits here before it does anything that reads the
         // environment.
@@ -37,6 +44,7 @@ impl App {
         if !commands.is_empty() {
             store.apply(&commands).unwrap();
         }
+        prepare(&mut store);
         let off =
             Offscreen::open(size(px(1280.0), px(800.0)), |w, cx| workspace::open(store, w, cx))
                 .unwrap();
@@ -206,4 +214,44 @@ fn works_in_3d() {
     app.off.input(KeyUpEvent { keystroke }).unwrap();
     assert!(app.settle() != before, "W walks forward");
     app.shot("walked");
+}
+
+#[test]
+fn shows_imports_and_scales_a_plan_image() {
+    let assets = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../roomio-io/assets"));
+    let mut app = App::prepared("[]", |store| {
+        let project = store.project().clone();
+        let found = import::model(&project, &assets.join("table.glb"), Up::Y, None).unwrap();
+        let mut model = found.entry;
+        model.asset = store.add_asset(&found.data, found.extension).unwrap();
+        let found = import::texture(&project, &assets.join("tile.png"), 1200.0).unwrap();
+        let mut material = found.entry;
+        material.texture = Some(store.add_asset(&found.data, found.extension).unwrap());
+        // 1024 pixels shown as 10 m.
+        let found = import::underlay(&assets.join("oak.png"), pt(0.0, 0.0), 10_000.0).unwrap();
+        let mut underlay = found.entry;
+        underlay.asset = store.add_asset(&found.data, found.extension).unwrap();
+        store
+            .apply(&[
+                Command::AddModel { model },
+                Command::SetMaterial { material },
+                Command::SetUnderlay { floor: None, underlay: Some(underlay) },
+            ])
+            .unwrap();
+    });
+    app.keys("1f");
+    app.settle();
+    app.shot("imports");
+
+    let before = app.saved().floors[0].underlay.clone().unwrap();
+    app.click(SCALE_BUTTON.0, SCALE_BUTTON.1);
+    app.click(450.0, 300.0);
+    app.click(650.0, 300.0);
+    app.keys("4m");
+    app.shot("scaling");
+    app.key("enter", Modifiers::default());
+    let after = app.saved().floors[0].underlay.clone().unwrap();
+    assert!(after.mm_per_px != before.mm_per_px, "the image was scaled");
+    app.settle();
+    app.shot("scaled");
 }

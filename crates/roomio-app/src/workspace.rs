@@ -1,6 +1,7 @@
 //! The main window: toolbars, the plan, side panels and keyboard handling.
 
 use crate::editor::{Editor, Tool};
+use crate::imports::{Previews, UnderlayImage};
 use crate::inspector::Fields;
 use crate::plan;
 use crate::viewport::Viewport;
@@ -19,6 +20,7 @@ use gpui_component::{
     scroll::ScrollableElement,
 };
 use roomio_core::{Command, OpeningKind, Project, Pt, pt};
+use roomio_io::Up;
 use roomio_store::{Entry, Store};
 use roomio_ui::{IconName, Section, Segmented, ToolButton, chrome, hint, palette, space, text};
 use std::path::{Path, PathBuf};
@@ -47,7 +49,11 @@ pub struct Workspace {
     pub(crate) in_3d: bool,
     show: Show,
     panel: Panel,
-    library: bool,
+    pub(crate) library: bool,
+    pub(crate) previews: Previews,
+    pub(crate) underlay: UnderlayImage,
+    pub(crate) color_input: Entity<InputState>,
+    pub(crate) tile_input: Entity<InputState>,
     dark: bool,
     /// Where the plan is in the window.
     plan_bounds: Bounds<Pixels>,
@@ -99,6 +105,10 @@ impl Workspace {
             show: Show::Both,
             panel: Panel::Design,
             library: false,
+            previews: Previews::default(),
+            underlay: UnderlayImage::default(),
+            color_input: cx.new(|cx| InputState::new(window, cx).placeholder("#a9b8a0")),
+            tile_input: cx.new(|cx| InputState::new(window, cx).default_value("1 m")),
             dark: false,
             plan_bounds: Bounds::default(),
             fitted: false,
@@ -145,6 +155,7 @@ impl Workspace {
         self.editor = Editor::new(store);
         self.fields = Fields::default();
         self.viewport.reset();
+        self.clear_previews(cx);
         self.fitted = false;
         cx.notify();
     }
@@ -311,12 +322,20 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn show_plan(&mut self) {
+        if self.show == Show::Model {
+            self.set_show(Show::Both);
+        }
+    }
+
     fn fit(&mut self) {
         self.editor.zoom_to_fit();
         self.viewport.fit();
     }
 
     fn set_show(&mut self, show: Show) {
+        // Each layout gets a fresh look at the whole plan.
+        self.fitted &= self.show == show;
         self.show = show;
         self.in_3d = show == Show::Model;
     }
@@ -347,9 +366,12 @@ impl Workspace {
                     menu.item(item("New project…", Self::new_file))
                         .item(item("Open project…", Self::open_file))
                         .separator()
+                        .item(item("Import plan image…", Self::import_plan))
+                        .separator()
                         .item(item("Switch light and dark", |this, _, cx| {
                             this.dark = !this.dark;
                             roomio_ui::set_dark(this.dark, cx);
+                            this.clear_previews(cx);
                         }))
                 }
             });
@@ -477,6 +499,7 @@ impl Workspace {
         let rows = models.into_iter().enumerate().map(|(i, m)| {
             let active = self.editor.tool == Tool::Place(m.key.clone());
             let [w, d, h] = m.size.map(|v| units.length(v));
+            let own = self.editor.project().models.iter().any(|o| o.key == m.key);
             div()
                 .id(("model", i))
                 .p(space::S)
@@ -484,26 +507,61 @@ impl Workspace {
                 .cursor_pointer()
                 .when(active, |d| d.bg(p.accent).text_color(p.on_accent))
                 .when(!active, |d| d.hover(|s| s.bg(p.sunken)))
-                .child(div().child(m.name))
+                .child(
+                    div()
+                        .h(px(124.0))
+                        .mb(space::XS)
+                        .rounded(chrome::RADIUS)
+                        .bg(p.sunken)
+                        .overflow_hidden()
+                        .children(self.preview(&m.asset)),
+                )
+                .child(div().truncate().child(m.name))
                 .child(
                     div()
                         .text_size(text::LABEL)
                         .when(!active, |d| d.text_color(p.ink_soft))
                         .child(format!("{w} × {d} × {h}")),
                 )
+                .when(own && active, |d| {
+                    d.child(Button::new(("remove-model", i)).small().label("Remove").on_click({
+                        let key = m.key.clone();
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.editor.set_tool(Tool::Select);
+                            this.run(Command::RemoveModel { key: key.clone() }, cx);
+                            this.report(window, cx);
+                        })
+                    }))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.tool(Tool::Place(m.key.clone()), window, cx)
                 }))
         });
         let rows: Vec<_> = rows.collect();
+        let this = cx.entity();
+        let import =
+            Button::new("import").small().label("Import…").dropdown_menu(move |menu, _, _| {
+                let item = |label: &'static str, up: Up| {
+                    let this = this.clone();
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        this.update(cx, |t, cx| t.import_model(up, window, cx))
+                    })
+                };
+                menu.item(item("GLB, glTF or OBJ model…", Up::Y))
+                    .item(item("Model that arrives lying down (Z up)…", Up::Z))
+            });
         div()
             .w(px(220.0))
             .flex_none()
+            .h_full()
             .bg(p.surface)
             .border_r_1()
             .border_color(p.line)
+            .overflow_y_scrollbar()
             .child(
                 Section::new("Furniture")
+                    .action(import)
                     .child(hint("Choose a piece, then click on the plan to place it.", cx))
                     .children(rows),
             )
@@ -513,6 +571,14 @@ impl Workspace {
     fn plan_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let shapes = plan::draw(&self.editor, p);
+        let under = self.editor.floor().underlay.as_ref().zip(self.underlay_image());
+        let view = self.editor.view;
+        let under = under.map(|(u, image)| plan::Under {
+            image,
+            at: view.to_screen(u.at),
+            size: pt(u.pixels[0] as f64, u.pixels[1] as f64) * (u.mm_per_px * view.scale),
+            opacity: u.opacity,
+        });
         let this = cx.entity();
         let cursor = match &self.editor.tool {
             _ if self.editor.is_panning() => CursorStyle::ClosedHand,
@@ -520,7 +586,9 @@ impl Workspace {
             Tool::Select => CursorStyle::Arrow,
             _ => CursorStyle::Crosshair,
         };
-        let empty = self.editor.floor().walls.is_empty() && self.editor.tool == Tool::Select;
+        let floor = self.editor.floor();
+        let empty =
+            floor.walls.is_empty() && floor.underlay.is_none() && self.editor.tool == Tool::Select;
         div()
             .id("plan")
             .relative()
@@ -545,7 +613,7 @@ impl Workspace {
                         }
                     },
                     move |bounds, _, window, cx| {
-                        plan::paint(&shapes, p.paper, bounds, window, cx);
+                        plan::paint(&shapes, under, p.paper, bounds, window, cx);
                         // Dragging continues outside the plan, so listen window-wide.
                         window.on_mouse_event({
                             let this = this.clone();
@@ -717,6 +785,8 @@ impl Workspace {
             Tool::Room => "Click the first corner of the room.",
             Tool::Wall if drawing => "Click where the wall ends, or type its length. Esc stops.",
             Tool::Wall => "Click where the wall starts.",
+            Tool::Scale if drawing => "Click the other end, type the real length and press Enter.",
+            Tool::Scale => "Click one end of something on the image whose length you know.",
             Tool::Opening(_) => "Click on a wall to place it.",
             Tool::Place(_) => "Click where it should stand. Near a wall it turns its back to it.",
         };
@@ -765,6 +835,8 @@ fn age(time: i64) -> String {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_fields(window, cx);
+        self.update_previews(cx);
+        self.update_underlay(cx);
         if self.show != Show::Plan {
             self.update_viewport(window, cx);
         }

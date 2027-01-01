@@ -27,6 +27,7 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
   the newest revision; the app polls `Store::refresh` for outside changes.
 - Rooms are derived from walls, never drawn or stored as geometry.
 - Colours, spacing and type come from `roomio-ui` tokens, never literals in the app.
+- Files come in through `roomio_io::import`, used by the app and the CLI alike.
 - GPUI can't embed GPU textures on Linux, so 3D frames are read back and painted
   as images. Keep rendering off the UI thread.
 
@@ -35,6 +36,8 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 ```sh
 cargo run -p roomio-app -- path/to/home.roomio
 cargo run -p roomio-cli -- --help
+cargo run -p roomio-cli -- render home.roomio out.png --room kitchen
+cargo run -p roomio-io --example make_assets   # regenerate the bundled sofa, table and textures
 cargo run -p roomio-ui --example gallery --features testing
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

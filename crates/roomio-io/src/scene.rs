@@ -92,13 +92,37 @@ impl Scene {
         Self { draws, sun: project.sun, min, max }
     }
 
+    /// One model by itself, for its picture in the library.
+    pub fn of_model(model: &Model3d) -> Self {
+        let [w, h, d] = model.size;
+        let draws = model.parts.iter().map(|p| Draw {
+            object: 0,
+            floor: 0,
+            kind: Kind::Item,
+            name: String::new(),
+            mesh: p.mesh.clone(),
+            surface: p.surface.clone(),
+            transform: Mat4::IDENTITY,
+        });
+        Self {
+            draws: draws.collect(),
+            sun: Sun::default(),
+            min: Vec3::new(-w / 2.0, 0.0, -d / 2.0),
+            max: Vec3::new(w / 2.0, h, d / 2.0),
+        }
+    }
+
     pub fn center(&self) -> Vec3 {
         (self.min + self.max) / 2.0
     }
 
-    /// Radius of a ball around everything.
+    /// Radius of a ball around everything, at least a metre.
     pub fn radius(&self) -> f32 {
-        ((self.max - self.min).length() / 2.0).max(1.0)
+        self.radius_exact().max(1.0)
+    }
+
+    pub fn radius_exact(&self) -> f32 {
+        ((self.max - self.min).length() / 2.0).max(0.01)
     }
 
     /// Unit vector pointing at the sun.

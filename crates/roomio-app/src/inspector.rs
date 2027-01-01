@@ -329,6 +329,7 @@ impl Workspace {
                     .child(self.row("Ceiling height", Prop::CeilingHeight, cx))
                     .child(field("Floor area", units.area(area), cx)),
             )
+            .child(self.plan_image_section(cx))
             .child(
                 Section::new("Sunlight")
                     .child(self.row("Direction", Prop::SunAzimuth, cx))
@@ -341,6 +342,7 @@ impl Workspace {
                 pick,
                 cx,
             )))
+            .child(self.materials_section(cx))
     }
 
     fn room_panel(&self, id: Id, cx: &mut Context<Self>) -> AnyElement {
@@ -576,10 +578,5 @@ impl Workspace {
                 }),
             ))
             .children(name.map(|n| hint(n, cx)))
-    }
-
-    fn chip(&self, m: &Material) -> AnyElement {
-        let [r, g, b] = roomio_core::parse_color(&m.color).unwrap_or([0.5; 3]);
-        div().size_full().rounded(px(4.0)).bg(gpui::Rgba { r, g, b, a: 1.0 }).into_any_element()
     }
 }

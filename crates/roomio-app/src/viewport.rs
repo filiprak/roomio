@@ -1,8 +1,8 @@
 //! The 3D side of the window: cameras, mouse and keyboard in 3D.
 
 use crate::editor::Tool;
-use crate::engine::{Engine, Job, Picture};
-use crate::frame::{self, FrameImage};
+use crate::engine::{Engine, Job, Picture, Preview};
+use crate::frame::{self, FrameImage, render_image};
 use crate::workspace::Workspace;
 use glam::{Vec2, Vec3};
 use gpui::{
@@ -65,6 +65,12 @@ impl Viewport {
         let engine = self.engine.take();
         let image = std::mem::take(&mut self.image);
         *self = Self { engine, image, bounds: self.bounds, ..Self::default() };
+    }
+
+    pub fn order(&self, preview: Preview) {
+        if let Some(engine) = &self.engine {
+            engine.preview(preview);
+        }
     }
 
     pub fn is_walking(&self) -> bool {
@@ -137,7 +143,7 @@ fn to_plan(p: Vec3) -> Pt {
 
 /// The engine's tone curve backwards, for greys, so the backdrop comes out as
 /// the exact colour of the interface around it.
-fn backdrop(color: gpui::Hsla) -> [f32; 3] {
+pub(crate) fn backdrop(color: gpui::Hsla) -> [f32; 3] {
     let c = Rgba::from(color);
     let linear = [c.r, c.g, c.b]
         .map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
@@ -148,6 +154,36 @@ fn backdrop(color: gpui::Hsla) -> [f32; 3] {
 }
 
 impl Workspace {
+    pub(crate) fn start_engine(&mut self, cx: &mut Context<Self>) {
+        if self.viewport.engine.is_some() || self.viewport.problem.is_some() {
+            return;
+        }
+        let (engine, pictures) = Engine::start();
+        self.viewport.engine = Some(engine);
+        cx.spawn(async move |this, cx| {
+            while let Ok(picture) = pictures.recv().await {
+                let alive = this.update(cx, |this, cx| {
+                    match picture {
+                        Ok(Picture::View { frame, scene }) => {
+                            this.viewport.image.set(frame, cx);
+                            this.viewport.scene = Some(scene);
+                        }
+                        Ok(Picture::Preview { asset, frame }) => {
+                            let image = render_image(frame.width, frame.height, frame.bgra);
+                            this.previews.insert(asset, image);
+                        }
+                        Err(e) => this.viewport.problem = Some(e),
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// Asks for a new picture if anything visible changed since the last one.
     pub(crate) fn update_viewport(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stamp = self.editor.stamp;
@@ -155,28 +191,7 @@ impl Workspace {
             self.viewport.project = Some((stamp, Arc::new(self.editor.project().clone())));
         }
         self.walk_on(window);
-        if self.viewport.engine.is_none() && self.viewport.problem.is_none() {
-            let (engine, pictures) = Engine::start();
-            self.viewport.engine = Some(engine);
-            cx.spawn(async move |this, cx| {
-                while let Ok(picture) = pictures.recv().await {
-                    let alive = this.update(cx, |this, cx| {
-                        match picture {
-                            Ok(Picture { frame, scene }) => {
-                                this.viewport.image.set(frame, cx);
-                                this.viewport.scene = Some(scene);
-                            }
-                            Err(e) => this.viewport.problem = Some(e),
-                        }
-                        cx.notify();
-                    });
-                    if alive.is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
+        self.start_engine(cx);
 
         let floor = self.editor.floor();
         let base = (self.editor.project().floor_elevation(floor.id) / 1000.0) as f32;
@@ -408,7 +423,7 @@ impl Workspace {
         let walking = self.viewport.is_walking();
         let cursor = match &self.viewport.press {
             Some(Press { moved: true, .. }) => CursorStyle::ClosedHand,
-            _ if self.editor.tool != Tool::Select => CursorStyle::Crosshair,
+            _ if !matches!(self.editor.tool, Tool::Select | Tool::Scale) => CursorStyle::Crosshair,
             _ => CursorStyle::Arrow,
         };
         let cameras = Segmented::new("camera", ["Orbit", "Walk"], walking as usize).on_select({

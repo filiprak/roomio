@@ -122,7 +122,10 @@ impl Drawing<'_> {
     fn rooms(&mut self) {
         for room in &self.editor.layout().rooms {
             let selected = self.editor.selection == Some(room.id);
-            let color = if selected { self.p.room_selected } else { self.p.room };
+            let mut color = if selected { self.p.room_selected } else { self.p.room };
+            if self.editor.floor().underlay.is_some() {
+                color.a *= 0.4; // keep the drawing underneath visible
+            }
             self.shapes.push(Shape::Fill(self.all(&room.outline), color));
             for hole in &room.holes {
                 self.shapes.push(Shape::Fill(self.all(hole), self.p.paper));
@@ -373,11 +376,17 @@ impl Drawing<'_> {
             line: self.p.on_accent,
         });
         let Some(start) = self.editor.start else { return };
+        if self.editor.tool == Tool::Scale {
+            let from = self.at(start);
+            self.line(from, at, 2.0, self.p.accent_line);
+            let (fill, line) = (self.p.accent, self.p.on_accent);
+            self.shapes.push(Shape::Dot { at: from, radius: 4.0, fill, line });
+        }
         let v = snap.at - start;
         let typed = &self.editor.typed;
         let label = match self.editor.tool {
             _ if !typed.is_empty() => format!("{typed}▏"),
-            Tool::Wall => self.units().length(v.len()),
+            Tool::Wall | Tool::Scale => self.units().length(v.len()),
             _ => {
                 let inside = |v: f64| (v.abs() - roomio_core::WALL_THICKNESS).max(0.0);
                 let units = self.units();
@@ -395,9 +404,18 @@ impl Drawing<'_> {
     }
 }
 
+/// The plan image, in window pixels relative to the plan.
+pub struct Under {
+    pub image: std::sync::Arc<gpui::RenderImage>,
+    pub at: Pt,
+    pub size: Pt,
+    pub opacity: f64,
+}
+
 /// Paints shapes inside `bounds`.
 pub fn paint(
     shapes: &[Shape],
+    under: Option<Under>,
     paper: Hsla,
     bounds: Bounds<Pixels>,
     window: &mut Window,
@@ -407,6 +425,14 @@ pub fn paint(
     let place = |p: Pt| bounds.origin + point(px(p.x as f32), px(p.y as f32));
     let mask = ContentMask { bounds };
     window.with_content_mask(Some(mask), |window| {
+        if let Some(u) = under {
+            let extent = size(px(u.size.x as f32), px(u.size.y as f32));
+            let area = Bounds::new(place(u.at), extent);
+            crate::frame::paint(u.image, area, window);
+            // Fading the image towards the paper is the same as transparency.
+            let veil = Hsla { a: paper.a * (1.0 - u.opacity as f32), ..paper };
+            window.paint_quad(fill(area, veil));
+        }
         for shape in shapes {
             match shape {
                 Shape::Fill(points, color) => {

@@ -94,8 +94,9 @@ pub enum Action {
         #[arg(required = true)]
         ids: Vec<Id>,
     },
-    /// List furniture models
-    Models { file: PathBuf },
+    /// Import, list and remove furniture models
+    #[command(subcommand)]
+    Model(ModelAction),
     /// List and define materials
     #[command(subcommand)]
     Material(MaterialAction),
@@ -109,6 +110,9 @@ pub enum Action {
         #[arg(long, allow_negative_numbers = true)]
         altitude: Option<f64>,
     },
+    /// Trace over an image of an existing plan
+    #[command(subcommand)]
+    PlanImage(PlanImageAction),
     /// Take a picture of the project in 3D
     ///
     /// Shows the whole building from above, unless --room or --eye puts the
@@ -387,17 +391,96 @@ pub struct ItemLook {
 }
 
 #[derive(Subcommand)]
+pub enum ModelAction {
+    /// List the furniture that can be placed
+    List { file: PathBuf },
+    /// Import a GLB, glTF or OBJ file
+    Add {
+        file: PathBuf,
+        model: PathBuf,
+        /// Short name used by other commands; made from the file name if left out
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        category: Option<String>,
+        /// The axis that points up in the file
+        #[arg(long, default_value = "y")]
+        up: Axis,
+        /// Metres per unit in the file. GLB files use metres; OBJ is guessed
+        #[arg(long)]
+        scale: Option<f32>,
+    },
+    /// Remove an imported model that is not placed anywhere
+    Rm { file: PathBuf, key: String },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Axis {
+    Y,
+    Z,
+}
+
+#[derive(Subcommand)]
+pub enum PlanImageAction {
+    /// Put an image of a plan (PNG, JPEG) under a floor, replacing the last one
+    Set {
+        file: PathBuf,
+        image: PathBuf,
+        /// Where its top left corner goes
+        #[arg(long, default_value = "0,0", allow_hyphen_values = true)]
+        at: String,
+        /// Real width of the whole image, if known; otherwise use `scale` next
+        #[arg(long, default_value = "10m")]
+        width: String,
+        /// 0 is invisible, 1 is solid
+        #[arg(long, default_value_t = 0.5)]
+        opacity: f64,
+        #[command(flatten)]
+        on: OnFloor,
+    },
+    /// Scale the image by the real distance between two of its points
+    Scale {
+        file: PathBuf,
+        #[arg(long, allow_hyphen_values = true)]
+        from: String,
+        #[arg(long, allow_hyphen_values = true)]
+        to: String,
+        #[arg(long)]
+        length: String,
+        /// The points are pixels of the image instead of places on the plan
+        #[arg(long)]
+        pixels: bool,
+        #[command(flatten)]
+        on: OnFloor,
+    },
+    /// Take the image away
+    Rm {
+        file: PathBuf,
+        #[command(flatten)]
+        on: OnFloor,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum MaterialAction {
     /// List all materials
     List { file: PathBuf },
-    /// Define a plain material, or redefine one of the project's own
+    /// Define a material, or redefine one of the project's own
     Add {
         file: PathBuf,
         /// Short name used by other commands, e.g. paint-rose
         key: String,
-        /// #rrggbb
+        /// #rrggbb; tints the texture if there is one
+        #[arg(long, required_unless_present = "texture")]
+        color: Option<String>,
+        /// PNG or JPEG image to cover the surface with
         #[arg(long)]
-        color: String,
+        texture: Option<PathBuf>,
+        /// Real width that one repeat of the texture covers
+        #[arg(long)]
+        tile: Option<String>,
         #[arg(long)]
         name: Option<String>,
         /// 0 is a mirror, 1 is chalk
