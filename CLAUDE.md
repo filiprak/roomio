@@ -28,6 +28,8 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 - Rooms are derived from walls, never drawn or stored as geometry.
 - Colours, spacing and type come from `roomio-ui` tokens, never literals in the app.
 - Files come in through `roomio_io::import`, used by the app and the CLI alike.
+- `gpui_platform` opens no window without its `wayland` feature, and says nothing. Its `x11`
+  feature does not build in 0.3.0 (missing `zed-xim` release), so the app needs Wayland.
 - GPUI can't embed GPU textures on Linux, so 3D frames are read back and painted
   as images. Keep rendering off the UI thread.
 

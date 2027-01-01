@@ -14,6 +14,13 @@ fn main() -> anyhow::Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
+    // Without one GPUI would run on, invisibly. Its X11 backend is not built in.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if gpui::guess_compositor() != "Wayland" {
+        anyhow::bail!(
+            "Roomio needs a Wayland desktop session; the `roomio` command works without one"
+        );
+    }
     let store = workspace::open_or_create(arg.map_or_else(last_project, PathBuf::from))?;
     gpui_platform::application().with_assets(roomio_ui::Assets).run(move |cx| {
         roomio_ui::init(cx);
