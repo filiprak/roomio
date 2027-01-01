@@ -266,6 +266,19 @@ pub enum FloorAction {
     },
 }
 
+#[derive(Args)]
+pub struct PatchShape {
+    /// Top left corner
+    #[arg(long, allow_hyphen_values = true, requires = "size")]
+    pub at: Option<String>,
+    /// Width and depth, e.g. 2.4m,90cm
+    #[arg(long, conflicts_with = "points", requires = "at")]
+    pub size: Option<String>,
+    /// Corners in order, e.g. 0,0 240,0 240,90 0,90
+    #[arg(long, num_args = 3.., allow_hyphen_values = true)]
+    pub points: Vec<String>,
+}
+
 #[derive(Subcommand)]
 pub enum RoomAction {
     /// Draw a room; walls that already exist are shared
@@ -309,6 +322,28 @@ pub enum RoomAction {
         /// Ceiling material
         #[arg(long)]
         ceiling: Option<String>,
+    },
+    /// Give part of the floor another surface
+    ///
+    /// Give --at and --size for a rectangle or --points for any other shape.
+    /// What reaches into the walls is cut off. Remove it with `rm`.
+    Patch {
+        file: PathBuf,
+        /// Id or name
+        room: String,
+        #[arg(long)]
+        material: String,
+        #[command(flatten)]
+        shape: PatchShape,
+    },
+    /// Change the material or shape of a floor patch
+    SetPatch {
+        file: PathBuf,
+        id: u32,
+        #[arg(long)]
+        material: Option<String>,
+        #[command(flatten)]
+        shape: PatchShape,
     },
     /// Set the inside width and depth by moving the right and bottom walls
     Resize {

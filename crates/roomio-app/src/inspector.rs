@@ -289,6 +289,8 @@ impl Workspace {
         };
         if floor.room(id).is_some() {
             self.room_panel(id, cx)
+        } else if let Some(patch) = floor.patch(id) {
+            self.patch_panel(patch.clone(), cx)
         } else if floor.wall(id).is_some() {
             self.wall_panel(id, cx)
         } else if let Some(o) = floor.opening(id) {
@@ -411,6 +413,37 @@ impl Workspace {
                 cx,
             )))
             .child(self.delete_section("Delete room", cx))
+            .into_any_element()
+    }
+
+    fn patch_panel(&self, patch: roomio_core::Patch, cx: &mut Context<Self>) -> AnyElement {
+        let id = patch.id;
+        let layout = self.editor.layout();
+        let rooms = self.editor.floor().rooms.iter();
+        let area: f64 = rooms
+            .filter_map(|r| Some(layout.room(r.id)?.surfaces(r)))
+            .flatten()
+            .filter(|s| s.patch == Some(id))
+            .map(|s| s.area())
+            .sum();
+        let pick = Self::picker(cx, move |key| Command::UpdatePatch {
+            id,
+            outline: None,
+            material: Some(key),
+        });
+        div()
+            .child(Section::new("Floor patch").child(field(
+                "Floor area",
+                self.editor.project().units.area(area),
+                cx,
+            )))
+            .child(Section::new("Surface").child(self.swatches(
+                "patch",
+                Some(&patch.material),
+                pick,
+                cx,
+            )))
+            .child(self.delete_section("Delete floor patch", cx))
             .into_any_element()
     }
 

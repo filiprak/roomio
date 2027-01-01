@@ -147,7 +147,12 @@ pub fn floor_parts(project: &Project, floor: &Floor, layout: &Layout) -> Vec<Par
     for shape in &layout.rooms {
         let Some(room) = floor.room(shape.id) else { continue };
         let (outline, holes) = (&shape.outline, &shape.holes);
-        b.slab(room.id, Role::Floor, &room.floor_material, outline, holes, 0.0, true);
+        for s in shape.surfaces(room) {
+            let object = s.patch.unwrap_or(room.id);
+            for (outline, holes) in &s.shapes {
+                b.slab(object, Role::Floor, &s.material, outline, holes, 0.0, true);
+            }
+        }
         b.slab(room.id, Role::Ceiling, &room.ceiling_material, outline, holes, floor.height, false);
         let over = floor.height + Project::SLAB;
         b.slab(room.id, Role::Ceiling, &project.facade, outline, holes, over, true);

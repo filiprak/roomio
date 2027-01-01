@@ -40,6 +40,16 @@ pub struct RoomReport {
     pub floor_material: String,
     pub wall_material: String,
     pub ceiling_material: String,
+    /// Parts of the floor with another surface.
+    pub patches: Vec<PatchReport>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PatchReport {
+    #[serde(flatten)]
+    pub patch: crate::Patch,
+    /// What is visible of it.
+    pub area_m2: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -105,6 +115,12 @@ impl FloorReport {
                 floor_material: room.floor_material.clone(),
                 wall_material: room.wall_material.clone(),
                 ceiling_material: room.ceiling_material.clone(),
+                patches: room
+                    .patches
+                    .iter()
+                    .zip(shape.surfaces(room).iter().skip(1))
+                    .map(|(p, s)| PatchReport { patch: p.clone(), area_m2: m2(s.area()) })
+                    .collect(),
             })
         });
         Self {

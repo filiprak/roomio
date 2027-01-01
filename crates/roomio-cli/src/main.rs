@@ -64,6 +64,19 @@ impl Reader<'_> {
     fn point(&self, text: &str) -> Result<Pt> {
         self.lengths(text, "x,y (use a dot for decimals)").map(Pt::from)
     }
+    /// Corners from the top left one, and the width and depth.
+    fn rectangle(&self, at: &str, size: &str) -> Result<Vec<Pt>> {
+        let o = self.point(at)?;
+        let [w, d] = self.lengths(size, "width,depth")?;
+        Ok(vec![o, o + pt(w, 0.0), o + pt(w, d), o + pt(0.0, d)])
+    }
+    fn patch(&self, shape: &PatchShape) -> Result<Option<Vec<Pt>>> {
+        match (&shape.at, &shape.size) {
+            (Some(at), Some(size)) => self.rectangle(at, size).map(Some),
+            _ if shape.points.is_empty() => Ok(None),
+            _ => shape.points.iter().map(|p| self.point(p)).collect::<Result<_>>().map(Some),
+        }
+    }
     fn size(&self, text: &Option<String>) -> Result<Option<[f64; 3]>> {
         text.as_deref().map(|t| self.lengths(t, "width,depth,height")).transpose()
     }
@@ -313,11 +326,7 @@ fn room(action: RoomAction) -> Result<Output> {
         RoomAction::Add { file, at, size, points, centerline, name, thickness, floor } => {
             edit(&file, |r| {
                 let points = match size {
-                    Some(size) => {
-                        let o = r.point(&at)?;
-                        let [w, d] = r.lengths(&size, "width,depth")?;
-                        vec![o, o + pt(w, 0.0), o + pt(w, d), o + pt(0.0, d)]
-                    }
+                    Some(size) => r.rectangle(&at, &size)?,
                     None => points.iter().map(|p| r.point(p)).collect::<Result<_>>()?,
                 };
                 Ok(Command::AddRoom {
@@ -338,6 +347,15 @@ fn room(action: RoomAction) -> Result<Output> {
                 ceiling_material: ceiling,
             })
         }),
+        RoomAction::Patch { file, room, material, shape } => edit(&file, |r| {
+            let Some(outline) = r.patch(&shape)? else {
+                bail!("give the shape of the patch with --at and --size, or with --points");
+            };
+            Ok(Command::AddPatch { room: r.room(&room)?, outline, material })
+        }),
+        RoomAction::SetPatch { file, id, material, shape } => {
+            edit(&file, |r| Ok(Command::UpdatePatch { id, outline: r.patch(&shape)?, material }))
+        }
         RoomAction::Resize { file, room, width, depth } => edit(&file, |r| {
             Ok(Command::ResizeRoom {
                 id: r.room(&room)?,

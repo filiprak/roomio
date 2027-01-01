@@ -29,7 +29,7 @@ const LAMP: (f32, f32) = (106.0, 368.0);
 const SWITCH_BUTTON: (f32, f32) = (1060.0, 700.0);
 /// Above the table in the kitchen.
 const PENDANT: (f32, f32) = (421.0, 306.0);
-const FURNITURE_TOOL: (f32, f32) = (22.0, 310.0);
+const FURNITURE_TOOL: (f32, f32) = (22.0, 350.0);
 const LAMP_MODEL: (f32, f32) = (150.0, 600.0);
 
 /// The door in the top wall, and where to close it.
@@ -582,4 +582,17 @@ fn shows_a_hand_over_what_can_be_clicked() {
     assert_eq!(cursor(&mut app, 800.0, 212.0), "PointingHand", "a switch");
     app.click(800.0, 212.0);
     assert!(!app.settings().load().unwrap().grid);
+}
+
+#[test]
+fn part_of_a_floor_gets_another_surface() {
+    let mut app = App::start(include_str!("../../../examples/apartment.json"));
+    app.key("p", Modifiers::default());
+    app.click(420.0, 300.0);
+    app.click(560.0, 380.0);
+    let saved = app.saved();
+    let patches: Vec<_> = saved.floors[0].rooms.iter().flat_map(|r| &r.patches).collect();
+    assert_eq!(patches.len(), 1);
+    app.settle();
+    app.shot("patch");
 }

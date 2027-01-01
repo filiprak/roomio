@@ -6,7 +6,7 @@
 //! end exactly where walls begin.
 
 use crate::geom::{self, EPS, Pt};
-use crate::model::{Floor, Id, Wall};
+use crate::model::{Floor, Id, Patch, Room, Wall};
 
 /// A stretch of wall between two junctions.
 #[derive(Debug, Clone)]
@@ -59,6 +59,45 @@ impl RoomShape {
     pub fn is_rectangle(&self) -> bool {
         let e = self.extent();
         self.holes.is_empty() && (self.area - e.x * e.y).abs() < 1000.0
+    }
+}
+
+/// The visible part of a room's floor that is made of one material.
+#[derive(Debug, Clone)]
+pub struct Surface {
+    /// `None` is the floor around the patches.
+    pub patch: Option<Id>,
+    pub material: String,
+    /// Each an outline with its holes.
+    pub shapes: Vec<(Vec<Pt>, Vec<Vec<Pt>>)>,
+}
+
+impl Surface {
+    /// In mm².
+    pub fn area(&self) -> f64 {
+        let ring = |r: &Vec<Pt>| geom::signed_area(r).abs();
+        self.shapes.iter().map(|(o, holes)| ring(o) - holes.iter().map(ring).sum::<f64>()).sum()
+    }
+}
+
+impl RoomShape {
+    /// Splits the floor into what is made of the room's own material, which
+    /// comes first, and its patches. They do not overlap.
+    pub fn surfaces(&self, room: &Room) -> Vec<Surface> {
+        let all = vec![(self.outline.clone(), self.holes.clone())];
+        let mut surfaces = vec![Surface {
+            patch: None,
+            material: room.floor_material.clone(),
+            shapes: all.clone(),
+        }];
+        for Patch { id, outline, material } in &room.patches {
+            for s in &mut surfaces {
+                s.shapes = geom::difference(&s.shapes, outline);
+            }
+            let shapes = geom::intersection(&all, outline);
+            surfaces.push(Surface { patch: Some(*id), material: material.clone(), shapes });
+        }
+        surfaces
     }
 }
 

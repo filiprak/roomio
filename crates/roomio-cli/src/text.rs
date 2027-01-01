@@ -33,6 +33,10 @@ pub fn report(r: &Report) -> String {
                 u.length(room.size[1]),
                 walls.join(", ")
             );
+            for p in &room.patches {
+                let (id, material) = (p.patch.id, &p.patch.material);
+                let _ = writeln!(s, "    floor patch {id}: {material}, {}", area(p.area_m2));
+            }
         }
         for w in &f.walls {
             let _ = writeln!(

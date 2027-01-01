@@ -21,6 +21,8 @@ pub enum Tool {
     Room,
     Wall,
     Opening(OpeningKind),
+    /// Giving part of a floor another surface.
+    Patch,
     /// Placing the furniture model with this key.
     Place(String),
     /// Marking a known distance on the plan image.
@@ -347,7 +349,7 @@ impl Editor {
             self.start = None;
             self.hover(plan);
         }
-        let draws = matches!(self.tool, Tool::Room | Tool::Wall | Tool::Scale);
+        let draws = matches!(self.tool, Tool::Room | Tool::Wall | Tool::Patch | Tool::Scale);
         if !pan && draws && self.start.is_none() {
             self.start = self.snap.as_ref().map(|s| s.at);
         }
@@ -411,7 +413,11 @@ impl Editor {
         opening
             .map(|o| o.id)
             .or_else(|| floor.walls.iter().find(|w| on_wall(w)).map(|w| w.id))
-            .or_else(|| self.layout.room_at(p).map(|r| r.id))
+            .or_else(|| {
+                let room = floor.room(self.layout.room_at(p)?.id)?;
+                let patch = room.patches.iter().rev().find(|x| geom::contains(&x.outline, p));
+                Some(patch.map_or(room.id, |x| x.id))
+            })
     }
 
     /// Centre of the rotation handle of the selected item, on the plan.
@@ -445,7 +451,7 @@ impl Editor {
             Drag::Opening { id, grab: along - o.offset }
         } else if floor.wall(id).is_some() {
             Drag::Wall { id }
-        } else if was_selected == Some(id) {
+        } else if was_selected == Some(id) && floor.room(id).is_some() {
             Drag::Room { id }
         } else {
             // Rooms cover most of the plan: only a selected room can be
@@ -584,6 +590,11 @@ impl Editor {
                 self.snap = snapped;
                 self.propose_drawing();
             }
+            Tool::Patch => {
+                let at = self.snap_to_room(p);
+                self.snap = Some(Snapped { at, guides: Vec::new(), on_corner: false });
+                self.propose_drawing();
+            }
             Tool::Scale => {
                 // Snapping would get in the way of hitting a drawn line.
                 let at = self.end.unwrap_or(p);
@@ -643,7 +654,20 @@ impl Editor {
         }
     }
 
-    /// Previews the wall or room between `start` and the pointer.
+    /// Lines a point up with the surfaces of the walls around it, or the grid.
+    fn snap_to_room(&self, p: Pt) -> Pt {
+        let reach = GRAB / self.view.scale;
+        let step = self.grid_step();
+        let corners: Vec<Pt> = self.layout.rooms.iter().flat_map(|r| r.outline.clone()).collect();
+        let snap = |v: f64, axis: fn(&Pt) -> f64| {
+            let near = corners.iter().map(axis).filter(|c| (c - v).abs() <= reach);
+            let grid = if step > 0.0 { (v / step).round() * step } else { v };
+            near.min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs())).unwrap_or(grid)
+        };
+        pt(snap(p.x, |c| c.x), snap(p.y, |c| c.y))
+    }
+
+    /// Previews the wall, room or patch between `start` and the pointer.
     fn propose_drawing(&mut self) {
         let (Some(from), Some(s)) = (self.start, self.snap.clone()) else { return };
         let Some(to) = self.typed_end(from, s.at).or(Some(s.at)) else { return };
@@ -670,12 +694,20 @@ impl Editor {
                 name: None,
                 thickness: None,
             }),
+            Tool::Patch if v.x.abs() >= 50.0 && v.y.abs() >= 50.0 => {
+                let room = self.layout.room_at(from.lerp(to, 0.5))?.id;
+                let own = &self.floor().room(room)?.floor_material;
+                // Something that shows, until another material is picked.
+                let material = if own == "tile" { "oak" } else { "tile" }.into();
+                let outline = vec![from, pt(to.x, from.y), to, pt(from.x, to.y)];
+                Some(Command::AddPatch { room, outline, material })
+            }
             _ => None,
         }
     }
 
     /// Where the drawing ends according to typed measurements: one length for
-    /// a wall, inside width and depth for a room.
+    /// a wall, inside width and depth for a room or patch.
     fn typed_end(&self, from: Pt, toward: Pt) -> Option<Pt> {
         let units = self.project().units;
         let v = toward - from;
@@ -687,13 +719,15 @@ impl Editor {
         let (w, d) = self.typed.split_once(['x', ',', '*'])?;
         let (w, d) = (units.parse_length(w).ok()?, units.parse_length(d).ok()?);
         let sign = |v: f64| if v < 0.0 { -1.0 } else { 1.0 };
-        let (w, d) = (w + WALL_THICKNESS, d + WALL_THICKNESS);
+        let walls = if self.tool == Tool::Room { WALL_THICKNESS } else { 0.0 };
+        let (w, d) = (w + walls, d + walls);
         Some(from + pt(sign(v.x) * w, sign(v.y) * d))
     }
 
     /// A character typed on the plan. Returns whether it was used.
     pub fn type_char(&mut self, c: char) -> bool {
-        if self.start.is_none() || !matches!(self.tool, Tool::Room | Tool::Wall | Tool::Scale) {
+        let measures = matches!(self.tool, Tool::Room | Tool::Wall | Tool::Patch | Tool::Scale);
+        if self.start.is_none() || !measures {
             return false;
         }
         let wanted = c.is_ascii_digit()
@@ -747,7 +781,7 @@ impl Editor {
                     self.end = Some(s.at);
                 }
             }
-            Tool::Room | Tool::Wall => {
+            Tool::Room | Tool::Wall | Tool::Patch => {
                 self.hover(p);
                 // The first click only sets the start, unless it was a drag.
                 let started_here =
@@ -801,7 +835,7 @@ impl Editor {
             Some(b) if !closes => self.start = Some(b),
             _ => self.start = None,
         }
-        if self.tool == Tool::Room {
+        if matches!(self.tool, Tool::Room | Tool::Patch) {
             self.tool = Tool::Select;
             self.selection = ids.first().copied();
         }
@@ -1088,5 +1122,26 @@ mod tests {
         d.e.enter();
         assert!(d.e.problem.is_some());
         assert_eq!(d.e.tool, Tool::Scale);
+    }
+
+    #[test]
+    fn patches_start_at_the_walls_and_take_typed_sizes() {
+        let mut d = desk();
+        d.e.set_tool(Tool::Room);
+        d.click(0., 0.);
+        d.click(4000., 3000.);
+        d.e.set_tool(Tool::Patch);
+        d.click(90., 30.); // near the inside corner at (60, 60)
+        let s = d.px(2000., 2000.);
+        d.e.pointer_move(s);
+        "240x92".chars().for_each(|c| assert!(d.e.type_char(c)));
+        d.e.enter();
+        let patch = d.floor().rooms[0].patches[0].clone();
+        assert_eq!((patch.outline[0], patch.outline[2]), (pt(60., 60.), pt(2460., 980.)));
+        assert_eq!((&d.e.tool, d.e.selection), (&Tool::Select, Some(patch.id)));
+        assert_eq!(d.e.hit(pt(1000., 500.)), Some(patch.id));
+        assert_eq!(d.e.hit(pt(3000., 500.)), Some(d.floor().rooms[0].id));
+        d.e.delete_selection();
+        assert!(d.floor().rooms[0].patches.is_empty());
     }
 }

@@ -1,5 +1,7 @@
 //! Small 2D geometry kit. Coordinates are millimetres, x right, y down.
 
+use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
+use i_overlay::float::single::SingleFloatOverlay;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Neg, Sub};
@@ -180,6 +182,40 @@ pub fn interior_point(ring: &[Pt], holes: &[Vec<Pt>]) -> Pt {
         step = step * 0.4;
     }
     best
+}
+
+/// An outline with its holes.
+type Shape = (Vec<Pt>, Vec<Vec<Pt>>);
+
+/// The part of `shapes` inside `ring`.
+pub fn intersection(shapes: &[Shape], ring: &[Pt]) -> Vec<Shape> {
+    overlay(shapes, ring, OverlayRule::Intersect)
+}
+
+/// The part of `shapes` outside `ring`.
+pub fn difference(shapes: &[Shape], ring: &[Pt]) -> Vec<Shape> {
+    overlay(shapes, ring, OverlayRule::Difference)
+}
+
+fn overlay(shapes: &[Shape], ring: &[Pt], rule: OverlayRule) -> Vec<Shape> {
+    let plain = |r: &[Pt]| r.iter().map(|p| [p.x, p.y]).collect::<Vec<[f64; 2]>>();
+    let subject: Vec<Vec<[f64; 2]>> = shapes
+        .iter()
+        .flat_map(|(outline, holes)| std::iter::once(outline).chain(holes))
+        .map(|r| plain(r))
+        .collect();
+    let clip = vec![plain(ring)];
+    let back = |r: Vec<[f64; 2]>| r.into_iter().map(|p| Pt::from(p).tidy()).collect::<Vec<Pt>>();
+    subject
+        .overlay(&clip, rule, FillRule::EvenOdd)
+        .into_iter()
+        .filter_map(|contours| {
+            let mut rings = contours.into_iter().map(back);
+            Some((rings.next()?, rings.collect()))
+        })
+        // Slivers along walls that are a hair out of line.
+        .filter(|(outline, _): &Shape| signed_area(outline).abs() > 1.0)
+        .collect()
 }
 
 /// Triangulates a ring with holes; returns triangles of points.

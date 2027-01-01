@@ -111,6 +111,20 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ceiling_material: Option<String>,
     },
+    /// Gives part of a room's floor another surface.
+    AddPatch {
+        room: Id,
+        /// Corners in order. What reaches into the walls is cut off.
+        outline: Vec<Pt>,
+        material: String,
+    },
+    UpdatePatch {
+        id: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outline: Option<Vec<Pt>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<String>,
+    },
     /// Sets the inside size by moving the right and bottom walls.
     ResizeRoom {
         id: Id,
@@ -267,6 +281,8 @@ impl Command {
             Self::SplitWall { .. } => "Split wall",
             Self::AddRoom { .. } => "Draw room",
             Self::UpdateRoom { .. } => "Change room",
+            Self::AddPatch { .. } => "Add floor patch",
+            Self::UpdatePatch { .. } => "Change floor patch",
             Self::ResizeRoom { .. } => "Resize room",
             Self::MoveRoom { .. } => "Move room",
             Self::AddOpening { kind: OpeningKind::Door, .. } => "Add door",
@@ -472,6 +488,27 @@ impl Project {
                 set(&mut room.wall_material, wall_material);
                 set(&mut room.ceiling_material, ceiling_material);
             }
+            AddPatch { room, outline, material } => {
+                let (f, r) = self.room_index(room)?;
+                let outline = self.check_patch(f, room, outline)?;
+                let Some(material) = self.checked_material(Some(material))? else { unreachable!() };
+                let id = self.fresh_id();
+                self.floors[f].rooms[r].patches.push(Patch { id, outline, material });
+                return Ok(vec![id]);
+            }
+            UpdatePatch { id, outline, material } => {
+                let (f, r) = self.find("floor patch", id, |f| {
+                    f.rooms.iter().position(|r| r.patches.iter().any(|p| p.id == id))
+                })?;
+                let room = self.floors[f].rooms[r].id;
+                let outline = outline.map(|o| self.check_patch(f, room, o)).transpose()?;
+                let material = self.checked_material(material)?;
+                let patches = &mut self.floors[f].rooms[r].patches;
+                if let Some(patch) = patches.iter_mut().find(|p| p.id == id) {
+                    set(&mut patch.outline, outline);
+                    set(&mut patch.material, material);
+                }
+            }
             ResizeRoom { id, width, depth } => {
                 let (f, _) = self.room_index(id)?;
                 for (axis, wanted) in [(pt(1.0, 0.0), width), (pt(0.0, 1.0), depth)] {
@@ -509,6 +546,9 @@ impl Project {
                     item.at = (item.at + by).tidy();
                 }
                 floor.rooms[r].anchor = floor.rooms[r].anchor + by;
+                for p in floor.rooms[r].patches.iter_mut().flat_map(|p| &mut p.outline) {
+                    *p = (*p + by).tidy();
+                }
                 let corners: Vec<Pt> = shape
                     .walls
                     .iter()
@@ -640,6 +680,7 @@ impl Project {
                         f.walls.retain(|w| w.id != id);
                         f.openings.retain(|o| o.id != id);
                         f.items.retain(|i| i.id != id);
+                        f.rooms.iter_mut().for_each(|r| r.patches.retain(|p| p.id != id));
                     }
                 }
             }
@@ -690,6 +731,7 @@ impl Project {
                             || f.rooms.iter().any(|r| {
                                 [&r.floor_material, &r.wall_material, &r.ceiling_material]
                                     .contains(&&key)
+                                    || r.patches.iter().any(|p| p.material == key)
                             })
                     });
                 if used {
@@ -794,6 +836,7 @@ impl Project {
                         floor_material: "oak".into(),
                         wall_material: "plaster".into(),
                         ceiling_material: "ceiling".into(),
+                        patches: Vec::new(),
                     }
                 }
             };
@@ -902,6 +945,26 @@ impl Project {
 
     fn room_index(&self, id: Id) -> Result<(usize, usize)> {
         self.find("room", id, |f| f.rooms.iter().position(|r| r.id == id))
+    }
+
+    /// Checks that an outline makes a patch on the floor of a room.
+    fn check_patch(&self, f: usize, room: Id, outline: Vec<Pt>) -> Result<Vec<Pt>> {
+        let mut outline = outline.into_iter().map(point).collect::<Result<Vec<_>>>()?;
+        outline.dedup_by(|a, b| a.near(*b));
+        if outline.len() > 1 && outline[0].near(outline[outline.len() - 1]) {
+            outline.pop();
+        }
+        if outline.len() < 3 || geom::signed_area(&outline).abs() < 100.0 {
+            return invalid("a floor patch needs at least three corners that span an area");
+        }
+        if crosses_itself(&outline) {
+            return invalid("the outline of the floor patch crosses itself");
+        }
+        let layout = Layout::of(&self.floors[f]);
+        let inside = layout.room(room).is_some_and(|s| {
+            !geom::intersection(&[(s.outline.clone(), s.holes.clone())], &outline).is_empty()
+        });
+        if inside { Ok(outline) } else { invalid("the floor patch lies outside its room") }
     }
 
     fn checked_material(&self, key: Option<String>) -> Result<Option<String>> {
@@ -1120,6 +1183,38 @@ mod tests {
         assert!((area(&p, a) - 1.4 * 2.9).abs() < 1e-6, "{}", area(&p, a));
         assert_eq!(p.floors[0].room(a).unwrap().name, "Bedroom");
         assert!(p.floors[0].room(b).is_some());
+    }
+
+    #[test]
+    fn patches_split_the_floor() {
+        let mut p = home();
+        let id = p.floors[0].rooms[0].id;
+        let add = |x: f64, w: f64, material: &str| AddPatch {
+            room: id,
+            outline: vec![pt(x, 0.), pt(x + w, 0.), pt(x + w, 1050.), pt(x, 1050.)],
+            material: material.into(),
+        };
+        let areas = |p: &Project| -> Vec<f64> {
+            let f = &p.floors[0];
+            let surfaces = Layout::of(f).room(id).unwrap().surfaces(f.room(id).unwrap());
+            surfaces.iter().map(|s| (s.area() / 1e4).round() / 100.0).collect()
+        };
+        // The room is 3.9 m by 2.9 m from (50, 50); the patch reaches into the wall.
+        let patch = p.apply(&[add(0., 1050., "tile")]).unwrap()[0];
+        assert_eq!(areas(&p), [10.31, 1.0]);
+        // A later patch covers the earlier one.
+        p.apply(&[add(550., 1000., "concrete")]).unwrap();
+        assert_eq!(areas(&p), [9.81, 0.5, 1.0]);
+
+        assert!(p.apply(&[add(5000., 1000., "tile")]).is_err(), "in the other room");
+        assert!(p.apply(&[add(0., 1000., "moss")]).is_err());
+        let change = UpdatePatch { id: patch, outline: None, material: Some("concrete".into()) };
+        p.apply(&[change, MoveRoom { id, by: pt(0., 500.) }]).unwrap();
+        let moved = p.floors[0].patch(patch).unwrap();
+        assert_eq!((moved.outline[0], &*moved.material), (pt(0., 500.), "concrete"));
+        assert_eq!(areas(&p)[1..], [0.5, 1.0]);
+        p.apply(&[Remove { ids: vec![patch] }]).unwrap();
+        assert_eq!(areas(&p).len(), 2);
     }
 
     #[test]

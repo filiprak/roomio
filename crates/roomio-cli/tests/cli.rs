@@ -80,6 +80,17 @@ fn builds_and_furnishes_an_apartment() {
     let f = h.floor();
     assert_eq!(f["rooms"][0]["size"][0], 5000.0);
     assert_eq!(f["rooms"][0]["floor_material"], "tile");
+    let shape = ["--at", "0,0", "--size", "2m,1m"];
+    let patch =
+        h.ok(&[&["room", "patch", "@", "living", "--material", "oak"], &shape[..]].concat());
+    assert_eq!(patch["created"][0]["kind"], "floor patch");
+    let id = patch["created"][0]["id"].to_string();
+    let corners = ["0,0", "1m,0", "1m,1m", "0,1m"];
+    h.ok(&[&["room", "set-patch", "@", &id, "--points"], &corners[..]].concat());
+    let patches = || h.floor()["rooms"][0]["patches"].clone();
+    assert_eq!((&patches()[0]["area_m2"], &patches()[0]["material"]), (&1.0.into(), &"oak".into()));
+    h.ok(&["rm", "@", &id]);
+    assert_eq!(patches().as_array().unwrap().len(), 0);
     assert_eq!(f["openings"].as_array().unwrap().len(), 2);
     assert_eq!(f["items"][0]["rotation"], 270.0);
     assert_eq!(f["items"][0]["room"], f["rooms"][0]["id"]);

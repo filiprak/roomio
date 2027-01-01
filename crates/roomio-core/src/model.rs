@@ -123,6 +123,18 @@ pub struct Room {
     pub floor_material: String,
     pub wall_material: String,
     pub ceiling_material: String,
+    /// Parts of the floor with another surface. Later ones lie on top.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patches: Vec<Patch>,
+}
+
+/// Part of a room's floor with a surface of its own. What reaches into the
+/// walls is cut off.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Patch {
+    pub id: Id,
+    pub outline: Vec<Pt>,
+    pub material: String,
 }
 
 /// A placed piece of furniture.
@@ -385,6 +397,8 @@ impl Project {
             out.insert(f.id, "floor");
             out.extend(f.walls.iter().map(|w| (w.id, "wall")));
             out.extend(f.rooms.iter().map(|r| (r.id, "room")));
+            let patches = f.rooms.iter().flat_map(|r| &r.patches);
+            out.extend(patches.map(|p| (p.id, "floor patch")));
             out.extend(f.items.iter().map(|i| (i.id, "item")));
             out.extend(f.openings.iter().map(|o| {
                 let kind = match o.kind {
@@ -414,6 +428,9 @@ impl Floor {
     }
     pub fn wall(&self, id: Id) -> Option<&Wall> {
         self.walls.iter().find(|w| w.id == id)
+    }
+    pub fn patch(&self, id: Id) -> Option<&Patch> {
+        self.rooms.iter().flat_map(|r| &r.patches).find(|p| p.id == id)
     }
     pub fn opening(&self, id: Id) -> Option<&Opening> {
         self.openings.iter().find(|o| o.id == id)

@@ -127,8 +127,26 @@ impl Drawing<'_> {
                 color.a *= 0.4; // keep the drawing underneath visible
             }
             self.shapes.push(Shape::Fill(self.all(&room.outline), color));
+            self.patches(room, color.a);
             for hole in &room.holes {
                 self.shapes.push(Shape::Fill(self.all(hole), self.p.paper));
+            }
+        }
+    }
+
+    fn patches(&mut self, shape: &roomio_core::RoomShape, alpha: f32) {
+        let Some(room) = self.editor.floor().room(shape.id) else { return };
+        for surface in shape.surfaces(room) {
+            let Some(id) = surface.patch else { continue };
+            let (mut color, line) = match self.editor.selection == Some(id) {
+                true => (self.p.room_selected, self.p.accent_line),
+                false => (self.p.sunken, self.p.furniture_line),
+            };
+            color.a *= alpha;
+            for (outline, _) in &surface.shapes {
+                let points = self.all(outline);
+                self.shapes.push(Shape::Fill(points.clone(), color));
+                self.outline(points, 1.0, line);
             }
         }
     }
@@ -321,9 +339,14 @@ impl Drawing<'_> {
     fn room_measures(&mut self, id: Id) {
         let layout = self.editor.layout();
         let Some(room) = layout.room(id) else { return };
-        let n = room.outline.len();
+        self.ring_measures(&room.outline);
+    }
+
+    /// The length of each side, written inside.
+    fn ring_measures(&mut self, ring: &[Pt]) {
+        let n = ring.len();
         for i in 0..n {
-            let (a, b) = (room.outline[i], room.outline[(i + 1) % n]);
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
             if a.dist(b) * self.editor.view.scale > 48.0 {
                 let inward = (b - a).unit().perp();
                 let at = self.at(a.lerp(b, 0.5)) + pt(inward.x * 30.0, inward.y * 14.0);
@@ -338,6 +361,13 @@ impl Drawing<'_> {
         let floor = editor.floor();
         if floor.room(id).is_some() {
             self.room_measures(id);
+        } else if floor.patch(id).is_some() {
+            let layout = editor.layout();
+            let rooms = floor.rooms.iter().filter_map(|r| Some((layout.room(r.id)?, r)));
+            let surfaces = rooms.flat_map(|(shape, room)| shape.surfaces(room));
+            for surface in surfaces.filter(|s| s.patch == Some(id)) {
+                surface.shapes.iter().for_each(|(outline, _)| self.ring_measures(outline));
+            }
         } else if let Some(wall) = floor.wall(id) {
             let layout = editor.layout();
             let faces =
@@ -415,7 +445,9 @@ impl Drawing<'_> {
             _ if !typed.is_empty() => format!("{typed}▏"),
             Tool::Wall | Tool::Scale => self.units().length(v.len()),
             _ => {
-                let inside = |v: f64| (v.abs() - roomio_core::WALL_THICKNESS).max(0.0);
+                let room = self.editor.tool == Tool::Room;
+                let walls = if room { roomio_core::WALL_THICKNESS } else { 0.0 };
+                let inside = |v: f64| (v.abs() - walls).max(0.0);
                 let units = self.units();
                 format!("{} × {}", units.length(inside(v.x)), units.length(inside(v.y)))
             }

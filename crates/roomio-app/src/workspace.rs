@@ -365,6 +365,7 @@ impl Workspace {
                 "d" => self.editor.set_tool(Tool::Opening(OpeningKind::Door)),
                 "n" => self.editor.set_tool(Tool::Opening(OpeningKind::Window)),
                 "o" => self.editor.set_tool(Tool::Opening(OpeningKind::Opening)),
+                "p" => self.editor.set_tool(Tool::Patch),
                 "f" => self.library = !self.library,
                 "t" => self.editor.turn_selection(),
                 "g" => self.change_settings(|s| s.grid = !s.grid, window, cx),
@@ -509,6 +510,7 @@ impl Workspace {
             (IconName::DoorOpen, "Add door", "D", door),
             (IconName::Grid2x2, "Add window", "N", window),
             (IconName::RectangleVertical, "Add opening", "O", opening),
+            (IconName::PaintRoller, "Add floor patch", "P", Tool::Patch),
         ];
         let buttons = tools.into_iter().enumerate().map(|(i, (icon, label, key, tool))| {
             ToolButton::new(("tool", i), icon, label)
@@ -839,6 +841,8 @@ impl Workspace {
             }
             Tool::Room if drawing => "Click the opposite corner, or type a size like 400x350.",
             Tool::Room => "Click the first corner of the room.",
+            Tool::Patch if drawing => "Click the opposite corner, or type a size like 240x90.",
+            Tool::Patch => "Click a corner of the part of the floor to change.",
             Tool::Wall if drawing => "Click where the wall ends, or type its length. Esc stops.",
             Tool::Wall => "Click where the wall starts.",
             Tool::Scale if drawing => "Click the other end, type the real length and press Enter.",

@@ -11,6 +11,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 earcutr = "0.5"
 schemars = "1"
+i_overlay = "9.5.0"
 
 [lints]
 workspace = true
