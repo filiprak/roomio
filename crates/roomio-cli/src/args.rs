@@ -36,6 +36,17 @@ pub enum Action {
     },
     /// Show rooms, walls, openings and furniture with their ids
     Show { file: PathBuf },
+    /// Show what is selected in the app, if the project is open there
+    ///
+    /// Click something in the app to select it, or hold Ctrl and click to
+    /// select several. To use the selection in another command:
+    /// roomio rm home.roomio $(roomio selection home.roomio --ids)
+    Selection {
+        file: PathBuf,
+        /// Print nothing but the ids, in the order they were picked
+        #[arg(long)]
+        ids: bool,
+    },
     /// Run a batch of commands from a JSON file as one undo step ("-" reads stdin)
     Apply {
         file: PathBuf,

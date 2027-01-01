@@ -52,6 +52,22 @@ pub enum Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// What is selected in the app that has a project open. It is not part of the
+/// project: it has no history and means nothing once the app is closed.
+const SELECTION: &str = "CREATE TABLE IF NOT EXISTS selection (
+    pid     INTEGER NOT NULL,
+    started TEXT NOT NULL,     -- tells processes apart that had the same pid
+    ids     TEXT NOT NULL      -- JSON
+)";
+
+/// When a process started, or nothing if there is none.
+fn started(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name before the last bracket may contain anything.
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(19).map(Into::into)
+}
+
 /// One entry of the history.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -286,6 +302,50 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Tells other processes what is selected in this one.
+    pub fn publish_selection(&mut self, ids: &[Id]) -> Result<()> {
+        let pid = std::process::id();
+        let ids = serde_json::to_string(ids).map_err(|e| Error::Damaged(e.to_string()))?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(SELECTION)?;
+        tx.execute("DELETE FROM selection", [])?;
+        let row = params![pid, started(pid).unwrap_or_default(), ids];
+        tx.execute("INSERT INTO selection VALUES (?1, ?2, ?3)", row)?;
+        Ok(tx.commit()?)
+    }
+
+    /// Says that this process no longer shows the project.
+    pub fn withdraw_selection(&mut self) -> Result<()> {
+        self.db.execute_batch(SELECTION)?;
+        self.db.execute("DELETE FROM selection WHERE pid = ?1", [std::process::id()])?;
+        Ok(())
+    }
+
+    /// What is selected in the app, in the order it was picked, or `None` if
+    /// the project is not open there.
+    pub fn selection(&self) -> Result<Option<Vec<Id>>> {
+        let exists = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'selection')";
+        if !self.db.query_row(exists, [], |r| r.get::<_, bool>(0))? {
+            return Ok(None);
+        }
+        let row: Option<(u32, String, String)> = self
+            .db
+            .query_row("SELECT pid, started, ids FROM selection", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        // An app that crashed leaves its selection behind.
+        let Some((_, _, ids)) = row.filter(|(pid, then, _)| started(*pid).as_ref() == Some(then))
+        else {
+            return Ok(None);
+        };
+        let mut ids: Vec<Id> =
+            serde_json::from_str(&ids).map_err(|e| Error::Damaged(e.to_string()))?;
+        let kinds = self.project.kinds();
+        ids.retain(|id| kinds.contains_key(id));
+        Ok(Some(ids))
+    }
+
     /// Stores a file inside the project and returns its asset name. The same
     /// content is stored once.
     pub fn add_asset(&mut self, data: &[u8], extension: &str) -> Result<String> {
@@ -434,6 +494,28 @@ mod tests {
         s.apply(&[Command::SetSun { azimuth: None, altitude: None }]).unwrap();
         assert_eq!(s.revision(), before);
         assert_eq!(Store::open(&path).unwrap().project(), s.project());
+    }
+
+    #[test]
+    fn the_selection_lasts_as_long_as_the_app() {
+        let (_dir, path) = temp();
+        let mut app = Store::create(&path, Project::new("Home")).unwrap();
+        let other = || Store::open(&path).unwrap().selection().unwrap();
+        assert_eq!(other(), None);
+        let ids = app.apply(&[wall(0.0), wall(500.0)]).unwrap();
+        let before = app.revision();
+        let (a, b) = (ids[0], ids[1]);
+        app.publish_selection(&[b, a, 999]).unwrap();
+        assert_eq!(other(), Some(vec![b, a]), "in order, without what is gone");
+        assert_eq!(Store::open(&path).unwrap().revision(), before);
+        app.publish_selection(&[]).unwrap();
+        assert_eq!(other(), Some(vec![]));
+        // As if a process that is gone had written it.
+        app.db.execute("UPDATE selection SET started = 'x'", []).unwrap();
+        assert_eq!(other(), None);
+        app.publish_selection(&[a]).unwrap();
+        app.withdraw_selection().unwrap();
+        assert_eq!(other(), None);
     }
 
     #[test]

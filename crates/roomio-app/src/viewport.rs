@@ -238,7 +238,7 @@ impl Workspace {
                 sky: walking,
                 backdrop: backdrop(palette(cx).paper),
                 // Inside, one wants to see the home as it is.
-                highlight: self.editor.selection.filter(|_| !walking),
+                highlight: if walking { Vec::new() } else { self.editor.selection().to_vec() },
                 exposure: 0.0,
                 outlines: if self.settings.outlines { OUTLINE * scale } else { 0.0 },
                 lit: self.settings.realistic,
@@ -328,7 +328,7 @@ impl Workspace {
             let layout = Layout::of(floor);
             let room = self
                 .editor
-                .selection
+                .selected()
                 .and_then(|id| layout.room(id))
                 .or_else(|| layout.rooms.iter().max_by(|a, b| a.area.total_cmp(&b.area)));
             match (room, &self.viewport.scene) {
@@ -356,6 +356,7 @@ impl Workspace {
         let hit = self.viewport.pick(e.position);
         let floor = self.editor.floor();
         let base = (self.editor.project().floor_elevation(floor.id) / 1000.0) as f32;
+        let add = e.modifiers.secondary(cx);
         let drag = if e.button != MouseButton::Left || self.space || e.modifiers.shift {
             Drag::Pan
         } else if self.editor.tool != Tool::Select {
@@ -367,7 +368,9 @@ impl Workspace {
             match hit {
                 // Only what is already selected moves, so that turning the
                 // view never shifts furniture by accident.
-                Some((id, p)) if self.editor.selection == Some(id) && floor.item(id).is_some() => {
+                Some((id, p))
+                    if !add && self.editor.is_selected(id) && floor.item(id).is_some() =>
+                {
                     Drag::Plan(p.y)
                 }
                 _ => Drag::Look,
@@ -375,7 +378,7 @@ impl Workspace {
         };
         if let Drag::Plan(height) = drag {
             let Some(at) = self.plan_point(e.position, height) else { return };
-            self.editor.pointer_down(at, false);
+            self.editor.pointer_down(at, false, false);
         }
         self.viewport.press =
             Some(Press { drag, start: e.position, last: e.position, moved: false });
@@ -444,7 +447,13 @@ impl Workspace {
                         || f.openings.iter().any(|o| o.id == *id)
                 };
                 let hit = self.viewport.pick(e.position).map(|(id, _)| id).filter(here);
-                self.editor.selection = hit;
+                if e.modifiers.secondary(cx) {
+                    hit.into_iter().for_each(|id| self.editor.toggle(id));
+                    self.report(window, cx);
+                    cx.notify();
+                    return;
+                }
+                self.editor.select(hit);
                 // Someone who walks opens doors by hand.
                 if self.viewport.is_walking()
                     && let Some(id) = hit

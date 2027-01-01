@@ -121,7 +121,7 @@ impl Drawing<'_> {
 
     fn rooms(&mut self) {
         for room in &self.editor.layout().rooms {
-            let selected = self.editor.selection == Some(room.id);
+            let selected = self.editor.is_selected(room.id);
             let mut color = if selected { self.p.room_selected } else { self.p.room };
             if self.editor.floor().underlay.is_some() {
                 color.a *= 0.4; // keep the drawing underneath visible
@@ -138,7 +138,7 @@ impl Drawing<'_> {
         let Some(room) = self.editor.floor().room(shape.id) else { return };
         for surface in shape.surfaces(room) {
             let Some(id) = surface.patch else { continue };
-            let (mut color, line) = match self.editor.selection == Some(id) {
+            let (mut color, line) = match self.editor.is_selected(id) {
                 true => (self.p.room_selected, self.p.accent_line),
                 false => (self.p.sunken, self.p.furniture_line),
             };
@@ -154,7 +154,7 @@ impl Drawing<'_> {
     fn walls(&mut self) {
         for piece in &self.editor.layout().pieces {
             let low = self.editor.floor().wall(piece.wall).is_some_and(|w| w.height.is_some());
-            let color = match (self.editor.selection == Some(piece.wall), low) {
+            let color = match (self.editor.is_selected(piece.wall), low) {
                 (true, _) => self.p.accent_line,
                 (false, true) => self.p.ink_soft,
                 (false, false) => self.p.wall,
@@ -169,7 +169,7 @@ impl Drawing<'_> {
     fn openings(&mut self) {
         for o in &self.editor.floor().openings {
             if let Some(wall) = self.editor.floor().wall(o.wall) {
-                self.opening(o, wall, self.editor.selection == Some(o.id));
+                self.opening(o, wall, self.editor.is_selected(o.id));
             }
         }
     }
@@ -236,7 +236,7 @@ impl Drawing<'_> {
         let items = &self.editor.floor().items;
         let (hanging, standing): (Vec<_>, Vec<_>) = items.iter().partition(|i| project.hangs(i));
         for item in standing.into_iter().chain(hanging) {
-            let selected = self.editor.selection == Some(item.id);
+            let selected = self.editor.is_selected(item.id);
             let outline = self.all(&item.footprint());
             let line = if selected { self.p.accent_line } else { self.p.furniture_line };
             if project.light(item).is_some() {
@@ -357,7 +357,7 @@ impl Drawing<'_> {
 
     fn selection(&mut self) {
         let editor = self.editor;
-        let Some(id) = editor.selection else { return };
+        let Some(id) = editor.selected() else { return };
         let floor = editor.floor();
         if floor.room(id).is_some() {
             self.room_measures(id);

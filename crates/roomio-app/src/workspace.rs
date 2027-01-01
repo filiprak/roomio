@@ -271,7 +271,8 @@ impl Workspace {
         window.focus(&self.focus, cx);
         self.in_3d = false;
         let pan = e.button == MouseButton::Middle || self.space;
-        self.editor.pointer_down(self.on_plan(e.position), pan);
+        let add = e.modifiers.secondary(cx);
+        self.editor.pointer_down(self.on_plan(e.position), pan, add);
         cx.notify();
     }
 
@@ -832,10 +833,10 @@ impl Workspace {
                 "Walk with W A S D or the arrow keys, Q and E go down and up. Drag to look around, click a door to open or close it. Shift is faster."
             }
             Tool::Select if self.in_3d => {
-                "Drag to turn, right-drag to move, scroll to zoom. Drag selected furniture."
+                "Drag to turn, right-drag to move, scroll to zoom. Drag selected furniture. Ctrl+click selects more."
             }
-            Tool::Select if self.editor.selection.is_some() => {
-                "Drag to move. Arrow keys nudge, Delete removes, Ctrl+Z undoes."
+            Tool::Select if !self.editor.selection().is_empty() => {
+                "Drag to move. Ctrl+click selects more. Arrow keys nudge, Delete removes, Ctrl+Z undoes."
             }
             Tool::Select => {
                 "Click something to change it. Scroll to zoom, hold Space to move around."

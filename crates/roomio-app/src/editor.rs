@@ -95,7 +95,8 @@ pub struct Editor {
     pub store: Store,
     pub floor: Id,
     pub tool: Tool,
-    pub selection: Option<Id>,
+    /// What is selected, in the order it was picked.
+    selection: Vec<Id>,
     pub view: View,
     /// Where the pointer snapped to, for drawing tools.
     pub snap: Option<Snapped>,
@@ -116,6 +117,15 @@ pub struct Editor {
     pending: Vec<Command>,
     preview: Option<Project>,
     layout: Rc<Layout>,
+    /// The selection as other processes know it.
+    published: Option<Vec<Id>>,
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        // Should this fail, others still notice that the app is gone.
+        let _ = self.store.withdraw_selection();
+    }
 }
 
 impl Editor {
@@ -125,7 +135,7 @@ impl Editor {
             store,
             floor,
             tool: Tool::Select,
-            selection: None,
+            selection: Vec::new(),
             view: View { center: pt(0.0, 0.0), scale: 0.1, size: pt(800.0, 600.0) },
             snap: None,
             start: None,
@@ -139,6 +149,7 @@ impl Editor {
             pending: Vec::new(),
             preview: None,
             layout: Rc::default(),
+            published: None,
         };
         editor.changed();
         editor
@@ -172,18 +183,58 @@ impl Editor {
             self.floor = self.project().floors[0].id;
         }
         self.layout = Rc::new(Layout::of(self.floor()));
-        if let Some(id) = self.selection
-            && !self.project().kinds().contains_key(&id)
-        {
-            self.selection = None;
-        }
+        let kinds = self.project().kinds();
+        let mut selection = std::mem::take(&mut self.selection);
+        selection.retain(|id| kinds.contains_key(id));
+        self.select(selection);
         self.stamp += 1;
+    }
+
+    pub fn selection(&self) -> &[Id] {
+        &self.selection
+    }
+
+    pub fn is_selected(&self, id: Id) -> bool {
+        self.selection.contains(&id)
+    }
+
+    /// What is selected, if it is one thing.
+    pub fn selected(&self) -> Option<Id> {
+        match self.selection[..] {
+            [id] => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Selects these instead of what was selected, and tells the CLI.
+    pub fn select(&mut self, ids: impl IntoIterator<Item = Id>) {
+        self.selection = ids.into_iter().collect();
+        if self.published.as_ref() != Some(&self.selection) {
+            // Editing goes on without it, such as when the file is read-only.
+            let _ = self.store.publish_selection(&self.selection);
+            self.published = Some(self.selection.clone());
+        }
+    }
+
+    /// Adds something to the selection, or takes it out again.
+    pub fn toggle(&mut self, id: Id) {
+        let mut ids = self.selection.clone();
+        match ids.iter().position(|i| *i == id) {
+            Some(i) => drop(ids.remove(i)),
+            None => ids.push(id),
+        }
+        self.select(ids);
+    }
+
+    fn selected_items(&self) -> Vec<Item> {
+        let floor = self.floor();
+        self.selection.iter().filter_map(|id| floor.item(*id)).cloned().collect()
     }
 
     pub fn set_floor(&mut self, id: Id) {
         self.cancel();
         self.floor = id;
-        self.selection = None;
+        self.select([]);
         self.changed();
     }
 
@@ -191,7 +242,7 @@ impl Editor {
         self.cancel();
         self.tool = tool;
         if self.tool != Tool::Select {
-            self.selection = None;
+            self.select([]);
         }
     }
 
@@ -214,7 +265,7 @@ impl Editor {
             if self.tool != Tool::Select {
                 self.tool = Tool::Select;
             } else {
-                self.selection = None;
+                self.select([]);
             }
         }
     }
@@ -332,14 +383,15 @@ impl Editor {
         }
     }
 
-    pub fn pointer_down(&mut self, screen: Pt, pan: bool) {
+    /// With `add` the click changes what else is selected.
+    pub fn pointer_down(&mut self, screen: Pt, pan: bool, add: bool) {
         let plan = self.view.to_plan(screen);
         self.pointer = plan;
         self.problem = None;
         let drag = if pan {
             Drag::Pan
         } else if self.tool == Tool::Select {
-            self.grab(plan)
+            self.grab(plan, add)
         } else {
             self.hover(plan);
             Drag::Draw
@@ -381,9 +433,11 @@ impl Editor {
             Drag::Pan => {
                 // A click on empty paper.
                 if !press.moved && self.tool == Tool::Select {
-                    self.selection = None;
+                    self.select([]);
                 }
             }
+            // A click on one of several picks just that one.
+            Drag::Item { id, .. } if !press.moved => self.select([id]),
             Drag::Draw => self.draw(plan, press.moved),
             _ if press.moved => {
                 self.accept();
@@ -426,11 +480,17 @@ impl Editor {
         item.at + pt(0.0, out).rotated(item.rotation)
     }
 
-    fn grab(&mut self, p: Pt) -> Drag {
+    fn grab(&mut self, p: Pt, add: bool) -> Drag {
+        if add {
+            if let Some(id) = self.hit(p) {
+                self.toggle(id);
+            }
+            return Drag::Draw;
+        }
         let reach = GRAB / self.view.scale;
         let floor = self.floor();
         // Handles of the current selection come before anything under them.
-        if let Some(id) = self.selection {
+        if let Some(id) = self.selected() {
             if let Some(item) = floor.item(id)
                 && self.handle(item).dist(p) <= reach
             {
@@ -442,7 +502,6 @@ impl Editor {
                 return Drag::Corner { from };
             }
         }
-        let was_selected = self.selection;
         let Some(id) = self.hit(p) else { return Drag::Pan };
         let drag = if let Some(i) = floor.item(id) {
             Drag::Item { id, grab: p - i.at }
@@ -451,15 +510,18 @@ impl Editor {
             Drag::Opening { id, grab: along - o.offset }
         } else if floor.wall(id).is_some() {
             Drag::Wall { id }
-        } else if was_selected == Some(id) && floor.room(id).is_some() {
+        } else if self.selected() == Some(id) && floor.room(id).is_some() {
             Drag::Room { id }
         } else {
             // Rooms cover most of the plan: only a selected room can be
             // dragged, otherwise moving around would rearrange the apartment.
-            self.selection = Some(id);
+            self.select([id]);
             return Drag::Draw;
         };
-        self.selection = Some(id);
+        // Furniture that is selected together moves together.
+        if !(self.is_selected(id) && matches!(drag, Drag::Item { .. })) {
+            self.select([id]);
+        }
         drag
     }
 
@@ -495,7 +557,12 @@ impl Editor {
                     }
                 };
                 let at = pt(round(near.x, wanted.x), round(near.y, wanted.y));
-                update_item(id, Some(at), None)
+                let by = at - item.at;
+                let others = self.selection.iter().filter(|i| **i != id);
+                let others = others.filter_map(|i| floor.item(*i));
+                let mut commands = vec![update_item(id, Some(at), None)];
+                commands.extend(others.map(|i| update_item(i.id, Some(i.at + by), None)));
+                return self.propose(commands);
             }
             Drag::Turn { id } => {
                 let Some(item) = floor.item(id) else { return };
@@ -773,7 +840,7 @@ impl Editor {
                 let ids = self.accept();
                 // One at a time: the new piece is ready to be adjusted.
                 self.tool = Tool::Select;
-                self.selection = ids.first().copied();
+                self.select(ids.first().copied());
             }
             Tool::Scale => {
                 self.hover(p);
@@ -840,44 +907,62 @@ impl Editor {
         }
         if matches!(self.tool, Tool::Room | Tool::Patch) {
             self.tool = Tool::Select;
-            self.selection = ids.first().copied();
+            self.select(ids.first().copied());
         }
         self.snap = None;
     }
 
     pub fn delete_selection(&mut self) {
-        if let Some(id) = self.selection.take() {
-            self.commit(vec![Command::Remove { ids: vec![id] }]);
+        if !self.selection.is_empty() {
+            self.commit(vec![Command::Remove { ids: self.selection.clone() }]);
         }
     }
 
-    /// Arrow keys: moves the selected item or room by one step.
+    /// Arrow keys: moves the selected items, or a room or wall, by one step.
     pub fn nudge(&mut self, direction: Pt, fine: bool) {
-        let Some(id) = self.selection else { return };
         let by = direction * if fine { 10.0 } else { self.project().units.grid_step() };
-        let command = match self.floor().item(id) {
-            Some(i) => update_item(id, Some(i.at + by), None),
-            None if self.floor().room(id).is_some() => Command::MoveRoom { id, by },
-            None if self.floor().wall(id).is_some() => Command::MoveWall { id, by },
-            None => return,
+        let items = self.selected_items();
+        if !items.is_empty() {
+            self.commit(items.iter().map(|i| update_item(i.id, Some(i.at + by), None)).collect());
+            return;
+        }
+        // Rooms share walls, which would move twice.
+        let Some(id) = self.selected() else { return };
+        let command = match () {
+            () if self.floor().room(id).is_some() => Command::MoveRoom { id, by },
+            () if self.floor().wall(id).is_some() => Command::MoveWall { id, by },
+            () => return,
         };
         self.commit(vec![command]);
     }
 
-    /// Turns the selected item by a quarter.
+    /// Turns the selected items by a quarter, around their common middle.
     pub fn turn_selection(&mut self) {
-        let item = self.selection.and_then(|id| self.floor().item(id));
-        if let Some((id, r)) = item.map(|i| (i.id, i.rotation)) {
-            self.commit(vec![update_item(id, None, Some(r + 90.0))]);
-        }
+        let items = self.selected_items();
+        let Some((low, high)) = geom::bounds(items.iter().flat_map(Item::footprint)) else {
+            return;
+        };
+        let middle = low.lerp(high, 0.5);
+        let turned = |i: &Item| {
+            let at = (items.len() > 1).then(|| middle + (i.at - middle).rotated(90.0));
+            update_item(i.id, at, Some(i.rotation + 90.0))
+        };
+        self.commit(items.iter().map(turned).collect());
     }
 
-    /// Places a copy of the selected item next to it.
+    /// Places copies of the selected items next to them.
     pub fn duplicate_selection(&mut self) {
-        let Some(i) = self.selection.and_then(|id| self.floor().item(id)).cloned() else { return };
-        let ids = self.commit(vec![Command::AddItem {
+        let items = self.selected_items();
+        let Some((low, high)) = geom::bounds(items.iter().flat_map(Item::footprint)) else {
+            return;
+        };
+        let by = match &items[..] {
+            [one] => pt(one.size[0] + 100.0, 0.0).rotated(one.rotation),
+            _ => pt(high.x - low.x + 100.0, 0.0),
+        };
+        let copies = items.into_iter().map(|i| Command::AddItem {
             floor: Some(self.floor),
-            at: i.at + pt(i.size[0] + 100.0, 0.0).rotated(i.rotation),
+            at: i.at + by,
             model: i.model,
             rotation: i.rotation,
             size: Some(i.size),
@@ -885,8 +970,24 @@ impl Editor {
             name: Some(i.name),
             material: i.material,
             light: i.light,
-        }]);
-        self.selection = ids.first().copied();
+        });
+        let ids = self.commit(copies.collect());
+        self.select(ids);
+    }
+
+    /// Gives all selected items another material; "" is their own again.
+    pub fn set_material(&mut self, key: &str) {
+        let change = |i: &Item| Command::UpdateItem {
+            id: i.id,
+            at: None,
+            rotation: None,
+            size: None,
+            elevation: None,
+            name: None,
+            material: Some(key.into()),
+            light: None,
+        };
+        self.commit(self.selected_items().iter().map(change).collect());
     }
 }
 
@@ -932,13 +1033,13 @@ mod tests {
         fn click(&mut self, x: f64, y: f64) {
             let s = self.px(x, y);
             self.e.pointer_move(s);
-            self.e.pointer_down(s, false);
+            self.e.pointer_down(s, false, false);
             self.e.pointer_up(s);
         }
         fn drag(&mut self, a: (f64, f64), b: (f64, f64)) {
             let (a, b) = (self.px(a.0, a.1), self.px(b.0, b.1));
             self.e.pointer_move(a);
-            self.e.pointer_down(a, false);
+            self.e.pointer_down(a, false, false);
             for i in 1..=4 {
                 self.e.pointer_move(a.lerp(b, i as f64 / 4.0));
             }
@@ -959,7 +1060,7 @@ mod tests {
         d.room();
         assert_eq!(d.floor().rooms.len(), 1);
         assert_eq!(d.e.tool, Tool::Select);
-        assert_eq!(d.e.selection, Some(d.floor().rooms[0].id));
+        assert_eq!(d.e.selected(), Some(d.floor().rooms[0].id));
         d.e.set_tool(Tool::Room);
         d.click(4020., 30.);
         assert_eq!(d.floor().rooms.len(), 1);
@@ -1045,7 +1146,7 @@ mod tests {
         d.click(2000., 300.);
         let i = d.floor().items[0].clone();
         assert_eq!((i.at, i.rotation), (pt(2000., 510.), 0.));
-        assert_eq!(d.e.selection, Some(i.id));
+        assert_eq!(d.e.selected(), Some(i.id));
         d.drag((2000., 510.), (2000., 1700.));
         let handle = d.e.handle(&d.floor().items[0]);
         d.drag((handle.x, handle.y), (500., 1710.));
@@ -1057,10 +1158,60 @@ mod tests {
     }
 
     #[test]
+    fn several_pieces_are_picked_and_changed_together() {
+        let mut d = desk();
+        let table = |x: f64| {
+            let add = serde_json::json!({"op": "add_item", "model": "table", "at": [x, 0.0]});
+            serde_json::from_value::<Command>(add).unwrap()
+        };
+        let ids = d.e.commit(vec![table(0.0), table(3000.0), table(6000.0)]);
+        let add = |d: &mut Desk, x: f64, y: f64| {
+            let s = d.px(x, y);
+            d.e.pointer_down(s, false, true);
+            d.e.pointer_up(s);
+        };
+        let other = |d: &Desk| Store::open(d.e.store.path()).unwrap().selection().unwrap();
+        d.click(0., 0.);
+        add(&mut d, 3000., 0.);
+        add(&mut d, 6000., 0.);
+        add(&mut d, 3000., 0.);
+        add(&mut d, 0., 5000.); // nothing there
+        assert_eq!(d.e.selection(), [ids[0], ids[2]]);
+        assert_eq!(other(&d), Some(vec![ids[0], ids[2]]), "others can see it");
+
+        let at = |d: &Desk| d.floor().items.iter().map(|i| i.at).collect::<Vec<_>>();
+        let before = d.e.store.revision();
+        d.drag((0., 0.), (0., 2000.));
+        assert_eq!(at(&d), [pt(0., 2000.), pt(3000., 0.), pt(6000., 2000.)]);
+        assert_eq!(d.e.store.revision(), before + 1, "one undo step");
+        d.e.turn_selection();
+        assert_eq!(at(&d), [pt(3000., -1000.), pt(3000., 0.), pt(3000., 5000.)]);
+        d.e.with_store(Store::undo);
+        d.e.nudge(pt(0., -1.), true);
+        assert_eq!(at(&d)[2], pt(6000., 1990.));
+        d.e.set_material("steel");
+        let steel = d.floor().items.iter().filter(|i| i.material.is_some()).count();
+        assert_eq!(steel, 2);
+        d.e.duplicate_selection();
+        assert_eq!((d.floor().items.len(), d.e.selection().len()), (5, 2));
+        d.e.delete_selection();
+        assert_eq!((d.floor().items.len(), d.e.selection().len()), (3, 0));
+
+        // A plain click is for one thing again.
+        d.click(3000., 0.);
+        add(&mut d, 0., 1990.);
+        d.click(3000., 0.);
+        assert_eq!(d.e.selected(), Some(ids[1]));
+        let path = d.e.store.path().to_path_buf();
+        drop(d.e);
+        assert_eq!(Store::open(path).unwrap().selection().unwrap(), None);
+    }
+
+    #[test]
     fn dragging_an_unselected_room_looks_around() {
         let mut d = desk();
         d.room();
-        d.e.selection = None;
+        d.e.select([]);
         let (before, center) = (d.e.store.revision(), d.e.view.center);
         d.drag((2000., 1500.), (2500., 1500.));
         assert_eq!(d.e.store.revision(), before);
@@ -1141,7 +1292,7 @@ mod tests {
         d.e.enter();
         let patch = d.floor().rooms[0].patches[0].clone();
         assert_eq!((patch.outline[0], patch.outline[2]), (pt(60., 60.), pt(2460., 980.)));
-        assert_eq!((&d.e.tool, d.e.selection), (&Tool::Select, Some(patch.id)));
+        assert_eq!((&d.e.tool, d.e.selected()), (&Tool::Select, Some(patch.id)));
         assert_eq!(d.e.hit(pt(1000., 500.)), Some(patch.id));
         assert_eq!(d.e.hit(pt(3000., 500.)), Some(d.floor().rooms[0].id));
         d.e.delete_selection();

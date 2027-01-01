@@ -1,8 +1,9 @@
 //! Plain text output.
 
-use roomio_core::{Material, Model, OpeningKind, Report, UnitSystem};
+use roomio_core::{Id, Material, Model, OpeningKind, Report, UnitSystem};
 use roomio_store::Entry;
 use roomio_store::{Settings, Theme};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -79,6 +80,16 @@ pub fn report(r: &Report) -> String {
         }
     }
     s
+}
+
+/// The lines of a report that are about these objects.
+pub fn objects(r: &Report, kinds: &BTreeMap<Id, &str>, ids: &[Id]) -> String {
+    let report = report(r);
+    let line = |id: &Id| {
+        let start = format!("{} {id}:", kinds.get(id)?);
+        report.lines().map(str::trim).find(|l| l.starts_with(&start)).map(|l| format!("{l}\n"))
+    };
+    ids.iter().filter_map(line).collect()
 }
 
 pub fn settings(s: &Settings) -> String {

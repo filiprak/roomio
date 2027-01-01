@@ -44,7 +44,7 @@ pub struct Options {
     pub sky: bool,
     /// Plain backdrop, linear light.
     pub backdrop: [f32; 3],
-    pub highlight: Option<Id>,
+    pub highlight: Vec<Id>,
     /// Brightness in photographic stops.
     pub exposure: f32,
     /// Width in pixels of lines along the edges of everything; 0 for none.
@@ -61,7 +61,7 @@ impl Default for Options {
             roof: false,
             sky: false,
             backdrop: [0.90, 0.92, 0.92],
-            highlight: None,
+            highlight: Vec::new(),
             exposure: 0.0,
             outlines: 0.0,
             lit: false,
@@ -439,7 +439,7 @@ impl Renderer {
             .iter()
             .map(|(x, _)| {
                 let s = &x.surface;
-                let selected = o.highlight == Some(x.object) && o.highlight.is_some();
+                let selected = o.highlight.contains(&x.object);
                 Instance {
                     model: x.transform,
                     normal: x.transform.inverse().transpose(),

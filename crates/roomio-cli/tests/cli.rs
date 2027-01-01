@@ -316,3 +316,27 @@ fn remembers_settings() {
     assert!(!high.status.success());
     assert_eq!(run(&[]), changed);
 }
+
+#[test]
+fn shows_what_is_selected_in_the_app() {
+    let home = Home::new(&[]);
+    assert_eq!(home.ok(&["selection", "@"])["open"], false);
+    home.ok(&["item", "add", "@", "sofa", "--at", "1m,1m"]);
+    home.ok(&["item", "add", "@", "table", "--at", "4m,1m"]);
+    let mut app = roomio_store::Store::open(&home.file).unwrap();
+    let ids: Vec<_> = app.project().floors[0].items.iter().map(|i| i.id).rev().collect();
+    app.publish_selection(&ids).unwrap();
+    let v = home.ok(&["selection", "@"]);
+    assert_eq!(v["open"], true);
+    assert_eq!(v["selected"][0]["model"], "table");
+    assert_eq!(
+        (&v["selected"][1]["kind"], &v["selected"][1]["id"]),
+        (&"item".into(), &ids[1].into())
+    );
+    let file = home.file.to_str().unwrap();
+    let text = |args: &[&str]| String::from_utf8(raw(args, "").stdout).unwrap();
+    assert_eq!(text(&["selection", file, "--ids"]).trim(), format!("{} {}", ids[0], ids[1]));
+    assert!(text(&["selection", file]).starts_with(&format!("item {}: Dining table", ids[0])));
+    home.ok(&["rm", "@", &ids[0].to_string()]);
+    assert_eq!(home.ok(&["selection", "@"])["selected"].as_array().unwrap().len(), 1);
+}

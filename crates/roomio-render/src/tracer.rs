@@ -486,7 +486,7 @@ impl Tracer {
         let marked: Vec<Material> = draws
             .zip(&model.materials)
             .map(|(draw, m)| {
-                let selected = o.highlight == Some(draw.object);
+                let selected = o.highlight.contains(&draw.object);
                 Material { emissive: m.emissive.with_w(selected as u32 as f32), ..*m }
             })
             .collect();

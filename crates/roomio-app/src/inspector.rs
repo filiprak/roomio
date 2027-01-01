@@ -77,7 +77,10 @@ impl Workspace {
         let u = project.units;
         let floor = e.floor();
         let degrees = |v: f64| format!("{}°", roomio_core::geom::tidy(v));
-        let Some(id) = e.selection else {
+        if e.selection().len() > 1 {
+            return Vec::new();
+        }
+        let Some(id) = e.selected() else {
             return vec![
                 (Prop::ProjectName, project.name.clone()),
                 (Prop::FloorName, floor.name.clone()),
@@ -127,7 +130,7 @@ impl Workspace {
     /// Brings the text fields in line with the selection and the project.
     pub(crate) fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wanted = self.properties();
-        let same = self.fields.target == self.editor.selection
+        let same = self.fields.target == self.editor.selected()
             && self.fields.list.iter().map(|f| f.prop).eq(wanted.iter().map(|(p, _)| *p));
         if same {
             for (f, (_, value)) in self.fields.list.iter_mut().zip(wanted) {
@@ -139,7 +142,7 @@ impl Workspace {
             }
             return;
         }
-        self.fields.target = self.editor.selection;
+        self.fields.target = self.editor.selected();
         self.fields.list = wanted
             .into_iter()
             .map(|(prop, value)| {
@@ -288,7 +291,10 @@ impl Workspace {
 
     pub(crate) fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let floor = self.editor.floor();
-        let Some(id) = self.editor.selection else {
+        if self.editor.selection().len() > 1 {
+            return self.group_panel(cx);
+        }
+        let Some(id) = self.editor.selected() else {
             return self.project_panel(cx).into_any_element();
         };
         if floor.room(id).is_some() {
@@ -618,23 +624,7 @@ impl Workspace {
                     .child(self.row("Height", Prop::ItemHeight, cx))
                     .child(self.row("Rotation", Prop::ItemRotation, cx))
                     .child(self.row(elevation, Prop::ItemElevation, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(space::S)
-                            .child(button("turn").label("Turn 90°").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.editor.turn_selection();
-                                    cx.notify();
-                                },
-                            )))
-                            .child(button("copy").label("Duplicate").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.editor.duplicate_selection();
-                                    cx.notify();
-                                },
-                            ))),
-                    ),
+                    .child(self.item_buttons(cx)),
             )
             .child(
                 Section::new("Material")
@@ -661,6 +651,61 @@ impl Workspace {
                     .child(hint("Lamps shine in the evening and at night.", cx))
             }))
             .child(self.delete_section("Delete furniture", cx))
+            .into_any_element()
+    }
+
+    fn item_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .gap(space::S)
+            .child(button("turn").label("Turn 90°").on_click(cx.listener(|this, _, _, cx| {
+                this.editor.turn_selection();
+                cx.notify();
+            })))
+            .child(button("copy").label("Duplicate").on_click(cx.listener(|this, _, _, cx| {
+                this.editor.duplicate_selection();
+                cx.notify();
+            })))
+    }
+
+    /// For several things at once.
+    fn group_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let floor = self.editor.floor();
+        let ids = self.editor.selection();
+        let items: Vec<_> = ids.iter().filter_map(|id| floor.item(*id)).collect();
+        // Shown as picked only when all of them have it.
+        let material = items.first().and_then(|i| i.material.as_ref());
+        let material = material.filter(|m| items.iter().all(|i| i.material.as_ref() == Some(m)));
+        let this = cx.entity();
+        let set: Pick = Rc::new(move |key, cx| {
+            this.update(cx, |this, cx| {
+                this.editor.set_material(key);
+                cx.notify();
+            })
+        });
+        let original = set.clone();
+        div()
+            .child(
+                Section::new(format!("{} selected", ids.len()))
+                    .when(!items.is_empty(), |s| s.child(self.item_buttons(cx)))
+                    .child(hint("Ctrl+click adds something or takes it out again.", cx)),
+            )
+            .when(!items.is_empty(), |d| {
+                let changed = items.iter().any(|i| i.material.is_some());
+                d.child(
+                    Section::new("Material of the furniture")
+                        .when(changed, |s| {
+                            s.action(
+                                button("original")
+                                    .ghost()
+                                    .label("Use original")
+                                    .on_click(move |_, _, cx| original("", cx)),
+                            )
+                        })
+                        .child(self.swatches("group", material, set, cx)),
+                )
+            })
+            .child(self.delete_section("Delete all of these", cx))
             .into_any_element()
     }
 

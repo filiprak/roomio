@@ -25,6 +25,8 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 - Convert units only at the edges, through `UnitSystem`. Metric is the default.
 - The app and the CLI may have the same file open. `Store::apply` always works on
   the newest revision; the app polls `Store::refresh` for outside changes.
+- What is selected in the app is in the project file for the CLI to read, but not in the `Project`:
+  `roomio selection`. Change it through `Editor::select`, which also publishes it.
 - Preferences of the person go in `roomio_store::Settings` and the settings dialog; what belongs
   to a home (units, facade) stays in the `Project`.
 - Surroundings are photos in `roomio-render/assets` (CC0, see its README), one for each place and
@@ -52,6 +54,7 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 ```sh
 cargo run -p roomio-app -- path/to/home.roomio
 cargo run -p roomio-cli -- --help
+cargo run -p roomio-cli -- selection home.roomio   # what the person has selected in the app
 cargo run -p roomio-cli -- render home.roomio out.png --room kitchen
 cargo run --release -p roomio-cli -- render home.roomio out.png --room kitchen --realistic
 cargo run -p roomio-io --example make_assets   # regenerate the bundled furniture and textures

@@ -124,6 +124,21 @@ impl App {
         self.press(at(x, y));
         self.release(at(x, y));
     }
+    fn control_click(&mut self, x: f32, y: f32) {
+        let (button, position) = (MouseButton::Left, at(x, y));
+        let modifiers = Modifiers { control: true, ..Default::default() };
+        let click_count = 1;
+        self.off
+            .input(MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+                ..Default::default()
+            })
+            .unwrap();
+        self.off.input(MouseUpEvent { button, position, modifiers, click_count }).unwrap();
+    }
     fn drag(&mut self, a: (f32, f32), b: (f32, f32)) {
         self.press(at(a.0, a.1));
         for i in 1..=4 {
@@ -634,4 +649,49 @@ fn doors_get_other_materials() {
     let made = app.saved().floors[0].openings.iter().filter_map(|o| o.leaf.clone()).next();
     app.shot("door-oak");
     assert_eq!(made.as_deref(), Some("oak"));
+}
+
+#[test]
+fn control_click_selects_several() {
+    let mut app = App::start(
+        r#"[{"op": "add_item", "model": "sofa", "at": [0, 0]},
+            {"op": "add_item", "model": "table", "at": [4000, 0]}]"#,
+    );
+    let ids: Vec<_> = app.saved().floors[0].items.iter().map(|i| i.id).collect();
+    let selected = |app: &App| Store::open(&app.file).unwrap().selection().unwrap().unwrap();
+    // Looks for a place where a click hits something, in the plan or in 3D.
+    let find = |app: &mut App, xs: std::ops::Range<usize>, y: f32, id| {
+        let found = xs.step_by(25).find(|x| {
+            app.click(*x as f32, y);
+            selected(app) == [id]
+        });
+        found.expect("it is somewhere") as f32
+    };
+    app.keys("1");
+    app.settle();
+    let sofa = find(&mut app, 60..1000, 420.0, ids[0]);
+    let table = find(&mut app, 60..1000, 420.0, ids[1]);
+    app.click(sofa, 420.0);
+    app.control_click(table, 420.0);
+    assert_eq!(selected(&app), ids);
+    app.shot("group");
+    app.control_click(sofa, 420.0);
+    assert_eq!(selected(&app), [ids[1]]);
+
+    app.keys("3");
+    app.settle();
+    let y = (300..600).step_by(25).map(|y| y as f32).find(|y| {
+        (100..1000).step_by(50).any(|x| {
+            app.click(x as f32, *y);
+            selected(&app) == [ids[0]]
+        })
+    });
+    let y = y.expect("the sofa is in view");
+    let sofa = find(&mut app, 60..1000, y, ids[0]);
+    app.key("escape", Modifiers::default());
+    app.control_click(sofa, y);
+    assert_eq!(selected(&app), [ids[0]]);
+    app.control_click(sofa, y);
+    assert!(selected(&app).is_empty());
+    app.key("escape", Modifiers::default());
 }

@@ -136,6 +136,44 @@ fn apply(store: &mut Store, commands: &[Command]) -> Result<Output> {
     say(text, json!({ "created": objects, "revision": store.revision() }))
 }
 
+fn selection(file: &Path, only_ids: bool) -> Result<Output> {
+    let store = Store::open(file)?;
+    let selected = store.selection()?;
+    let open = selected.is_some();
+    let ids = selected.unwrap_or_default();
+    let kinds = store.project().kinds();
+    let report = Report::of(store.project());
+    let text = match (only_ids, open) {
+        (true, _) => ids.iter().map(Id::to_string).collect::<Vec<_>>().join(" "),
+        (_, false) => "The project is not open in the app".into(),
+        _ if ids.is_empty() => "Nothing is selected".into(),
+        _ => text::objects(&report, &kinds, &ids),
+    };
+    let report = serde_json::to_value(&report)?;
+    let objects: Vec<Value> = ids
+        .iter()
+        .filter_map(|id| {
+            let mut object = object(&report, *id)?;
+            object["kind"] = json!(kinds.get(id));
+            Some(object)
+        })
+        .collect();
+    say(text, json!({ "open": open, "selected": objects }))
+}
+
+/// What a report says about one object, and the floor it is on.
+fn object(report: &Value, id: Id) -> Option<Value> {
+    let list = |v: &Value, key: &str| v[key].as_array().cloned().unwrap_or_default();
+    report["floors"].as_array()?.iter().find_map(|floor| {
+        let rooms = list(floor, "rooms");
+        let patches = rooms.iter().flat_map(|r| list(r, "patches"));
+        let others = ["walls", "openings", "items"].into_iter().flat_map(|key| list(floor, key));
+        let mut found = patches.chain(others).chain(rooms.clone()).find(|o| o["id"] == id)?;
+        found["floor"] = floor["id"].clone();
+        Some(found)
+    })
+}
+
 fn run(action: Action) -> Result<Output> {
     match action {
         Action::New { file, name, imperial, height } => {
@@ -159,6 +197,7 @@ fn run(action: Action) -> Result<Output> {
             let report = Report::of(store.project());
             say(text::report(&report), serde_json::to_value(&report)?)
         }
+        Action::Selection { file, ids } => selection(&file, ids),
         Action::Apply { file, script } => {
             let mut source = String::new();
             if script == Path::new("-") {
