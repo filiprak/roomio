@@ -5,8 +5,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
 const BINS: usize = 16;
-/// As many triangles as are cheaper to test than another pair of boxes.
-const LEAF: usize = 4;
+/// Most triangles in a leaf. On the GPU another pair of boxes is cheaper to
+/// test than a triangle.
+const LEAF: usize = 1;
 /// Below this depth triangles are halved, whatever it costs, so that the tree
 /// fits the stack of the shader (48) with up to 2^24 triangles.
 const DEEP: u32 = 22;

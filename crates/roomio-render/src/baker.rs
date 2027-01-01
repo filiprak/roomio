@@ -2,7 +2,7 @@
 //! other renderer can show the result from anywhere at once.
 
 use crate::renderer::{FLAT_VERTEX, GpuFlat};
-use crate::tracer::{LIGHT, ROUNDS, Rows, Tracer, bind, visible};
+use crate::tracer::{LIGHT, Progress, ROUNDS, Tracer, bind, visible};
 use crate::unwrap::{self, Piece};
 use anyhow::Result;
 use roomio_core::Id;
@@ -10,7 +10,7 @@ use roomio_core::solid::{Mesh, Role};
 use roomio_io::{Draw, Kind, Scene};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use wgpu::util::DeviceExt;
 
 /// An object, and the how many-th part of it.
@@ -68,7 +68,8 @@ pub(crate) struct Baker {
     smooth: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
     spots_layout: wgpu::BindGroupLayout,
-    rows: Rows,
+    /// How far the work in progress is.
+    progress: Progress,
     /// Work in progress on the scene that is loaded.
     pub bake: Option<Bake>,
 }
@@ -87,15 +88,15 @@ impl Baker {
         [prepare, smooth, finish]: [wgpu::ComputePipeline; 3],
         spots_layout: wgpu::BindGroupLayout,
     ) -> Self {
-        let rows = Rows::default();
-        Self { bake_pipeline, prepare, smooth, finish, spots_layout, rows, bake: None }
+        let progress = Progress::default();
+        Self { bake_pipeline, prepare, smooth, finish, spots_layout, progress, bake: None }
     }
 }
 
 impl Tracer {
     /// Lights the surfaces of a scene until there are `enough` samples or `time`
-    /// is up, but adds at least one if any are missing. Goes on where the last
-    /// call for the same scene stopped. Returns how many there are.
+    /// is up. Goes on where the last call for the same scene stopped. Returns
+    /// how many samples every spot has.
     pub fn bake(
         &mut self,
         scene: &Arc<Scene>,
@@ -104,28 +105,24 @@ impl Tracer {
         time: Duration,
     ) -> Result<u32> {
         self.load(scene, roof)?;
-        let mut bake = match self.baker.bake.take() {
-            Some(bake) => bake,
-            None => self.start_bake(),
-        };
-        let start = Instant::now();
-        while bake.light.samples < enough {
-            self.bake_sample(&bake)?;
-            bake.light.samples += 1;
-            if start.elapsed() >= time {
-                break;
-            }
+        if self.baker.bake.is_none() {
+            self.baker.bake = Some(self.start_bake());
+            self.baker.progress.restart();
         }
-        let samples = bake.light.samples;
-        self.baker.bake = Some(bake);
-        Ok(samples)
+        self.add_light(enough, time)?;
+        Ok(self.baker.progress.samples)
     }
 
     /// The light as it is now, with the remaining noise smoothed out.
-    pub fn lightmap(&self) -> Option<Lightmap> {
-        let (bake, model) = (self.baker.bake.as_ref()?, self.model.as_ref()?);
+    pub fn lightmap(&mut self) -> Result<Option<Lightmap>> {
+        if self.baker.bake.is_some() {
+            // Ends what was started, or some rows have more samples than others.
+            self.add_light(0, Duration::MAX)?;
+        }
+        let (Some(bake), Some(model)) = (&self.baker.bake, &self.model) else { return Ok(None) };
         let [width, height] = bake.size;
-        self.write_plain_view(model, [width, height, 0, bake.light.samples.max(1)]);
+        let samples = self.baker.progress.samples;
+        self.write_plain_view(model, [width, height, 0, samples.max(1)], 0);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -142,21 +139,23 @@ impl Tracer {
             }
         }
         self.gpu.queue.submit([encoder.finish()]);
-        Some(bake.light.clone())
+        Ok(Some(Lightmap { samples, ..bake.light.clone() }))
     }
 
-    fn bake_sample(&mut self, bake: &Bake) -> Result<()> {
+    fn add_light(&mut self, enough: u32, time: Duration) -> Result<()> {
+        let mut progress = std::mem::take(&mut self.baker.progress);
+        let bake = self.baker.bake.as_ref().expect("started by bake");
         let model = self.model.as_ref().expect("loaded by bake");
-        let mut rows = std::mem::take(&mut self.baker.rows);
         let [width, height] = bake.size;
-        let done = self.run(&mut rows, bake.size, |pass, row| {
-            self.write_plain_view(model, [width, height, row, bake.light.samples]);
-            pass.set_pipeline(&self.baker.bake_pipeline);
-            pass.set_bind_group(0, &model.bind, &[]);
-            pass.set_bind_group(1, &bake.sums, &[]);
-            pass.set_bind_group(2, &bake.spots, &[]);
-        });
-        self.baker.rows = rows;
+        let done =
+            self.run(&mut progress, bake.size, 1, enough, time, |pass, row, sample, batch| {
+                self.write_plain_view(model, [width, height, row, sample], batch);
+                pass.set_pipeline(&self.baker.bake_pipeline);
+                pass.set_bind_group(0, &model.bind, &[]);
+                pass.set_bind_group(1, &bake.sums, &[]);
+                pass.set_bind_group(2, &bake.spots, &[]);
+            });
+        self.baker.progress = progress;
         done
     }
 

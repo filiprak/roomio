@@ -44,6 +44,7 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
   surfaces for the renderer (a lightmap, without direct sun), `refine` perfects a still view.
   Anything visible has to be added to both. The tracer uses its own ray tree in compute
   shaders, as many computers (and wgpu) have no dependable ray tracing hardware support.
+  Sunlight that bounces on is looked up in a map (`map_sun`), made once for each scene.
 
 ## Commands
 
@@ -54,6 +55,7 @@ cargo run -p roomio-cli -- render home.roomio out.png --room kitchen
 cargo run --release -p roomio-cli -- render home.roomio out.png --room kitchen --realistic
 cargo run -p roomio-io --example make_assets   # regenerate the bundled furniture and textures
 cargo run -p roomio-ui --example gallery --features testing
+cargo run --release -p roomio-render --example speed   # time per frame and per light sample
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all

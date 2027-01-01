@@ -152,6 +152,8 @@ pub struct Renderer {
     no_light: wgpu::TextureView,
     no_outside: wgpu::TextureView,
     shadow_view: wgpu::TextureView,
+    /// What the shadow map shows: from where, and which meshes in which places.
+    shadowed: Option<(Mat4, Vec<(Arc<Mesh>, Mat4)>)>,
     sampler: wgpu::Sampler,
     meshes: HashMap<usize, GpuMesh>,
     pictures: HashMap<usize, GpuPicture>,
@@ -379,6 +381,7 @@ impl Renderer {
             no_light,
             no_outside: outside::plain(d, &gpu.queue),
             shadow_view,
+            shadowed: None,
             sampler,
             meshes: HashMap::new(),
             pictures: HashMap::new(),
@@ -470,19 +473,24 @@ impl Renderer {
         });
 
         let view_proj = camera.matrix(targets.output.width as f32 / targets.output.height as f32);
-        queue.write_buffer(
-            &self.globals,
-            0,
-            bytemuck::bytes_of(&Globals {
-                lines: Vec4::new(
-                    targets.output.width as f32,
-                    targets.output.height as f32,
-                    o.outlines,
-                    light.is_some() as u32 as f32,
-                ),
-                ..globals(scene, camera, view_proj, o)
-            }),
-        );
+        let globals = Globals {
+            lines: Vec4::new(
+                targets.output.width as f32,
+                targets.output.height as f32,
+                o.outlines,
+                light.is_some() as u32 as f32,
+            ),
+            ..globals(scene, camera, view_proj, o)
+        };
+        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        // While only the camera moves, the shadows stay as they are.
+        let solid = draws[..first_clear as usize].iter().map(|(x, _)| (&x.mesh, x.transform));
+        let same_shadows = self.shadowed.as_ref().is_some_and(|(from, things)| {
+            let things = things.iter().map(|(mesh, place)| (Arc::as_ptr(mesh), *place));
+            *from == globals.shadow && things.eq(solid.clone().map(|(m, t)| (Arc::as_ptr(m), t)))
+        });
+        let shadowed =
+            (!same_shadows).then(|| (globals.shadow, solid.map(|(m, t)| (m.clone(), t)).collect()));
 
         // Reading the photo takes a moment; from above it cannot be seen.
         let outside = if o.sky { self.gpu.outside(scene)? } else { self.no_outside.clone() };
@@ -515,7 +523,7 @@ impl Renderer {
                 pass.draw_indexed(0..mesh.count, 0, i..i + 1);
             }
         };
-        {
+        if shadowed.is_some() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 depth_stencil_attachment: Some(depth_attachment(&self.shadow_view, 1.0)),
@@ -563,7 +571,11 @@ impl Renderer {
         let exposure = Exposure { stops: o.exposure, adapt: o.roof && light.is_some() };
         let output = &targets.output.view;
         self.develop.run(queue, &mut encoder, &targets.develop, output, exposure);
-        targets.output.finish(&self.gpu, encoder)
+        let frame = targets.output.finish(&self.gpu, encoder)?;
+        if shadowed.is_some() {
+            self.shadowed = shadowed;
+        }
+        Ok(frame)
     }
 
     /// Copies new meshes and pictures to the GPU and frees unused ones.

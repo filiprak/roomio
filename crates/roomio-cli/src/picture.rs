@@ -95,7 +95,7 @@ pub fn render(action: Action) -> Result<Output> {
         let (scene, mut tracer) = (Arc::new(scene), Tracer::on(gpu.clone()));
         tracer.bake(&scene, options.roof, samples, Duration::MAX)?;
         let mut renderer = Renderer::on(gpu)?;
-        renderer.set_light(tracer.lightmap().context("there is no light")?);
+        renderer.set_light(tracer.lightmap()?.context("there is no light")?);
         renderer.render(&scene, &camera, &Options { lit: true, ..options })?
     } else if realistic {
         let mut tracer = Tracer::on(gpu);

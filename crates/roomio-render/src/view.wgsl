@@ -13,9 +13,12 @@ struct View {
     photo: vec4f,
     // rgb: colour behind the model; w: 1 shows a sky instead
     backdrop: vec4f,
-    // Picture width and height, first row to work on, number of this sample
+    // Middle of the map of sunlight, and half its width in metres
+    sun_map: vec4f,
+    // Picture width and height, first row to work on, number of the first sample
+    // or of all there are
     size: vec4u,
-    // Number of windows and lamps
+    // Number of windows, of lamps, and of samples to add
     counts: vec4u,
 }
 

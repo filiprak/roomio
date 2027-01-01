@@ -21,6 +21,11 @@ use wgpu::util::DeviceExt;
 /// Work is handed to the GPU in pieces of about this length, so that the
 /// desktop, which shares it, keeps running smoothly.
 const PIECE: Duration = Duration::from_millis(12);
+/// Samples that are added to a picture at once, if as many are missing. Pixels
+/// work in groups that wait for each other, and wait less with more at once.
+const BATCH: u32 = 4;
+/// Width of the map of sunlight in pixels; the same as in `trace.wgsl`.
+const SUN_MAP: u32 = 2048;
 /// Rounds of smoothing, each reaching twice as far. Odd, so that the result
 /// ends up where `finish` looks for it.
 pub(crate) const ROUNDS: usize = 5;
@@ -37,6 +42,7 @@ struct View {
     sun_color: Vec4,
     photo: Vec4,
     backdrop: Vec4,
+    sun_map: Vec4,
     size: [u32; 4],
     counts: [u32; 4],
 }
@@ -114,6 +120,7 @@ struct Targets {
 pub struct Tracer {
     pub(crate) gpu: Gpu,
     trace: wgpu::ComputePipeline,
+    map_sun: wgpu::ComputePipeline,
     prepare: wgpu::ComputePipeline,
     smooth: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
@@ -129,12 +136,11 @@ pub struct Tracer {
     targets: Option<Targets>,
     /// What the samples so far are of.
     subject: Option<(Camera, Options)>,
-    samples: u32,
-    rows: Rows,
+    progress: Progress,
 }
 
 /// How many rows of a picture take about one [`PIECE`].
-pub(crate) struct Rows(u32);
+struct Rows(u32);
 
 impl Default for Rows {
     fn default() -> Self {
@@ -142,16 +148,35 @@ impl Default for Rows {
     }
 }
 
+/// Samples of a picture, added batch by batch and a few rows at a time.
+#[derive(Default)]
+pub(crate) struct Progress {
+    /// Every pixel has this many.
+    pub samples: u32,
+    /// The batch that is being added, and the rows that have it already.
+    batch: u32,
+    row: u32,
+    rows: Rows,
+}
+
+impl Progress {
+    /// Forgets the samples, but not how fast the work went.
+    pub fn restart(&mut self) {
+        (self.samples, self.batch, self.row) = (0, 0, 0);
+    }
+}
+
 /// A scene and the picture to work on, without a camera.
-fn plain_view(model: &GpuModel, size: [u32; 4]) -> View {
+fn plain_view(model: &GpuModel, size: [u32; 4], batch: u32) -> View {
     let sun = model.scene.sun_direction();
     let Daylight { day, sun_color } = daylight(sun.y);
     View {
         sun: sun.extend(0.0),
         sun_color: sun_color.extend(outside::glare(&model.scene)),
         photo: Vec4::X * outside::brightness(day),
+        sun_map: model.scene.center().extend(model.scene.radius() * 1.05),
         size,
-        counts: [model.windows, model.scene.lamps.len() as u32, 0, 0],
+        counts: [model.windows, model.scene.lamps.len() as u32, batch, 0],
         ..View::zeroed()
     }
 }
@@ -167,8 +192,20 @@ impl Tracer {
             })
         };
         let light_shader = shader("light", include_str!("light.wgsl"));
-        let trace_shader =
-            shader("trace", concat!(include_str!("trace.wgsl"), include_str!("outside.wgsl")));
+        let trace = concat!(include_str!("trace.wgsl"), include_str!("outside.wgsl"));
+        let trace_shader = {
+            let checks = wgpu::ShaderRuntimeChecks {
+                force_loop_bounding: false,
+                ..wgpu::ShaderRuntimeChecks::checked()
+            };
+            let desc = wgpu::ShaderModuleDescriptor {
+                label: Some("trace"),
+                source: wgpu::ShaderSource::Wgsl(source(trace).into()),
+            };
+            // SAFETY: every loop in it ends: they count up to a limit, or walk a
+            // tree that has no cycles. All other checks stay on.
+            unsafe { d.create_shader_module_trusted(desc, checks) }
+        };
         let denoise_shader = shader("denoise", include_str!("denoise.wgsl"));
 
         let layout = |label, types: &[wgpu::BindingType]| {
@@ -207,7 +244,7 @@ impl Tracer {
         let filtering = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let model_layout = layout(
             "model",
-            &[uniform, read, read, read, read, read, read, read, outside, filtering],
+            &[uniform, read, read, read, read, read, read, read, outside, filtering, write],
         );
         let sums_layout = layout("sums", &[write; 3]);
         let round_layout = layout("round", &[write, write, uniform, picture]);
@@ -259,6 +296,7 @@ impl Tracer {
             .collect();
         Self {
             trace: pipeline(&trace_shader, "main", &[model, sums]),
+            map_sun: pipeline(&trace_shader, "map_sun", &[model]),
             prepare: pipeline(&denoise_shader, "prepare", &all),
             smooth: pipeline(&denoise_shader, "smooth_out", &all),
             finish: pipeline(&denoise_shader, "finish", &all),
@@ -273,15 +311,14 @@ impl Tracer {
             model: None,
             targets: None,
             subject: None,
-            samples: 0,
-            rows: Rows::default(),
+            progress: Progress::default(),
             gpu,
         }
     }
 
-    /// Adds samples until there are `enough` or `time` is up, but at least one
-    /// if any are missing. Starts over when something changed since the last
-    /// call. Returns how many there are.
+    /// Adds samples until there are `enough` or `time` is up. Starts over when
+    /// something changed since the last call, and else goes on where that
+    /// stopped. Returns how many samples every pixel has.
     pub fn refine(
         &mut self,
         scene: &Arc<Scene>,
@@ -296,17 +333,10 @@ impl Tracer {
             self.resize(o.width, o.height)?;
             self.select(o);
             self.subject = Some(subject);
-            self.samples = 0;
+            self.progress.restart();
         }
-        let start = Instant::now();
-        while self.samples < enough {
-            self.sample()?;
-            self.samples += 1;
-            if start.elapsed() >= time {
-                break;
-            }
-        }
-        Ok(self.samples)
+        self.trace(enough, time)?;
+        Ok(self.progress.samples)
     }
 
     /// Gets a scene ready. Forgets everything about the one before.
@@ -314,70 +344,97 @@ impl Tracer {
         let same = |m: &GpuModel| Arc::ptr_eq(&m.scene, scene) && m.roof == roof;
         if !self.model.as_ref().is_some_and(same) {
             (self.model, self.subject, self.baker.bake) = (None, None, None);
-            self.model = Some(self.upload(scene, roof)?);
+            let model = self.upload(scene, roof)?;
+            let (size, all) = ([SUN_MAP; 2], Duration::MAX);
+            self.run(&mut Progress::default(), size, 1, 1, all, |pass, row, sample, batch| {
+                self.write_plain_view(&model, [SUN_MAP, SUN_MAP, row, sample], batch);
+                pass.set_pipeline(&self.map_sun);
+                pass.set_bind_group(0, &model.bind, &[]);
+            })?;
+            self.model = Some(model);
         }
         Ok(())
     }
 
-    /// One more sample for every pixel.
-    fn sample(&mut self) -> Result<()> {
+    /// Adds samples to every pixel of the view.
+    fn trace(&mut self, enough: u32, time: Duration) -> Result<()> {
+        let mut progress = std::mem::take(&mut self.progress);
         let targets = self.targets.as_ref().expect("made by refine");
         let model = self.model.as_ref().expect("made by refine");
         let size = [targets.output.width, targets.output.height];
-        let mut rows = std::mem::take(&mut self.rows);
-        let done = self.run(&mut rows, size, |pass, row| {
-            self.write_view(row, self.samples);
-            pass.set_pipeline(&self.trace);
-            pass.set_bind_group(0, &model.bind, &[]);
-            pass.set_bind_group(1, &targets.sums, &[]);
-        });
-        self.rows = rows;
+        let done =
+            self.run(&mut progress, size, BATCH, enough, time, |pass, row, sample, batch| {
+                self.write_view(row, sample, batch);
+                pass.set_pipeline(&self.trace);
+                pass.set_bind_group(0, &model.bind, &[]);
+                pass.set_bind_group(1, &targets.sums, &[]);
+            });
+        self.progress = progress;
         done
     }
 
-    /// Runs a shader for a whole picture, a few rows at a time.
+    /// Runs a shader until a picture has `enough` samples or `time` is up. Adds
+    /// at `most` so many at once. `prepare` gets
+    /// the first row, the number of the first sample and how many to add.
     pub(crate) fn run(
         &self,
-        rows: &mut Rows,
+        p: &mut Progress,
         [width, height]: [u32; 2],
-        prepare: impl Fn(&mut wgpu::ComputePass, u32),
+        most: u32,
+        enough: u32,
+        time: Duration,
+        prepare: impl Fn(&mut wgpu::ComputePass, u32, u32, u32),
     ) -> Result<()> {
-        let mut row = 0;
-        while row < height {
-            let now = rows.0.min(height - row);
+        let begin = Instant::now();
+        while p.row > 0 || p.samples < enough {
+            if p.row == 0 {
+                p.batch = most.min(enough - p.samples);
+            }
+            let now = p.rows.0.min(height - p.row);
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
-                prepare(&mut pass, row);
+                prepare(&mut pass, p.row, p.samples, p.batch);
                 pass.dispatch_workgroups(width.div_ceil(8), now.div_ceil(8), 1);
             }
             let start = Instant::now();
             self.gpu.queue.submit([encoder.finish()]);
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-            row += now;
-            if now == rows.0 {
+            p.row += now;
+            if now == p.rows.0 {
                 let fit = PIECE.as_secs_f32() / start.elapsed().as_secs_f32().max(1e-5);
-                let next = rows.0 as f32 * fit.clamp(0.5, 2.0);
-                rows.0 = (next as u32).next_multiple_of(8).clamp(8, 8192);
+                let next = p.rows.0 as f32 * fit.clamp(0.5, 2.0);
+                p.rows.0 = (next as u32).next_multiple_of(8).clamp(8, 8192);
+            }
+            if p.row >= height {
+                p.samples += p.batch;
+                p.row = 0;
+            }
+            if begin.elapsed() >= time {
+                break;
             }
         }
         Ok(())
     }
 
     /// Tells the shaders to work on the atlas of a scene.
-    pub(crate) fn write_plain_view(&self, model: &GpuModel, size: [u32; 4]) {
-        let view = plain_view(model, size);
+    pub(crate) fn write_plain_view(&self, model: &GpuModel, size: [u32; 4], batch: u32) {
+        let view = plain_view(model, size, batch);
         self.gpu.queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&view));
     }
 
     /// The picture as it is now, with the remaining noise smoothed out.
-    pub fn picture(&self) -> Result<Frame> {
+    pub fn picture(&mut self) -> Result<Frame> {
+        if self.progress.row > 0 {
+            // Some rows have more samples than others.
+            self.trace(0, Duration::MAX)?;
+        }
         let (Some(targets), Some(model), Some((_, o))) =
             (&self.targets, &self.model, &self.subject)
         else {
             anyhow::bail!("nothing was traced yet");
         };
-        self.write_view(0, self.samples.max(1));
+        self.write_view(0, self.progress.samples.max(1), 0);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -402,7 +459,7 @@ impl Tracer {
         targets.output.finish(&self.gpu, encoder)
     }
 
-    fn write_view(&self, row: u32, sample: u32) {
+    fn write_view(&self, row: u32, sample: u32, batch: u32) {
         let (Some((camera, o)), Some(targets), Some(model)) =
             (&self.subject, &self.targets, &self.model)
         else {
@@ -417,7 +474,7 @@ impl Tracer {
             up: (right.cross(forward) * t).extend(0.0),
             forward: forward.extend(0.0),
             backdrop: Vec3::from(o.backdrop).extend(o.sky as u32 as f32),
-            ..plain_view(model, [width, height, row, sample])
+            ..plain_view(model, [width, height, row, sample], batch)
         };
         self.gpu.queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&view));
     }
@@ -457,6 +514,12 @@ impl Tracer {
             bytemuck::cast_slice(&model.materials),
             wgpu::BufferUsages::COPY_DST,
         )?;
+        let sun_map = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sun map"),
+            size: (SUN_MAP * SUN_MAP) as u64 * 8,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let bind = bind(
             &self.gpu.device,
             &self.model_layout,
@@ -472,6 +535,7 @@ impl Tracer {
                 buffer("lamps", bytemuck::cast_slice(&lamps(scene)), none)?.as_entire_binding(),
                 wgpu::BindingResource::TextureView(&self.gpu.outside(scene)?),
                 wgpu::BindingResource::Sampler(&self.sampler),
+                sun_map.as_entire_binding(),
             ],
         );
         Ok(GpuModel {
@@ -722,7 +786,7 @@ mod tests {
         let followed = thirds(&tracer.picture().unwrap());
         tracer.bake(&scene, true, 24, Duration::from_secs(20)).unwrap();
         let mut renderer = crate::Renderer::on(gpu).unwrap();
-        renderer.set_light(tracer.lightmap().unwrap());
+        renderer.set_light(tracer.lightmap().unwrap().unwrap());
         let frame = renderer.render(&scene, &camera, &Options { lit: true, ..o }).unwrap();
         let baked = thirds(&frame);
         for (a, b) in followed.iter().zip(baked) {
@@ -738,7 +802,7 @@ mod tests {
         let mut tracer = Tracer::on(Gpu::new().unwrap());
         let mut look = |aim: bool| {
             tracer.refine(&scene, &camera, &o, 0, Duration::ZERO).unwrap();
-            tracer.samples = 0;
+            tracer.progress.restart();
             if !aim {
                 tracer.model.as_mut().unwrap().windows = 0;
             }
@@ -749,5 +813,33 @@ mod tests {
         for (a, b) in aimed.iter().zip(patient) {
             assert!((a - b).abs() < 4.0, "{aimed:?} {patient:?}");
         }
+    }
+
+    #[test]
+    fn stopping_halfway_does_not_change_the_picture() {
+        let (scene, camera, o) = apartment(Time::Day);
+        let mut tracer = Tracer::on(Gpu::new().unwrap());
+        tracer.refine(&scene, &camera, &o, 8, Duration::MAX).unwrap();
+        let whole = tracer.picture().unwrap();
+        tracer.progress.restart();
+        tracer.progress.rows = Rows(8);
+        // Each call does a few rows, and the picture has to end the last batch.
+        while tracer.refine(&scene, &camera, &o, 8, Duration::ZERO).unwrap() < 4 {}
+        tracer.refine(&scene, &camera, &o, 8, Duration::ZERO).unwrap();
+        let pieces = tracer.picture().unwrap();
+        assert_eq!(tracer.progress.samples, 8);
+        assert!(whole.bgra.iter().zip(&pieces.bgra).all(|(a, b)| a.abs_diff(*b) <= 1));
+    }
+
+    #[test]
+    fn shadows_follow_the_scene() {
+        let (day, camera, o) = apartment(Time::Day);
+        let (evening, ..) = apartment(Time::Evening);
+        let gpu = Gpu::new().unwrap();
+        let mut used = crate::Renderer::on(gpu.clone()).unwrap();
+        used.render(&day, &camera, &o).unwrap();
+        let after = used.render(&evening, &camera, &o).unwrap();
+        let fresh = crate::Renderer::on(gpu).unwrap().render(&evening, &camera, &o).unwrap();
+        assert!(after.bgra == fresh.bgra);
     }
 }

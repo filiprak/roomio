@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 /// make the view stutter while it is turned.
 const PAUSE: Duration = Duration::from_millis(200);
 /// Longest time that something new has to wait for the light.
-const TURN: Duration = Duration::from_millis(80);
+const TURN: Duration = Duration::from_millis(30);
 /// Light paths per pixel after which a picture is finished.
 const ENOUGH: u32 = 512;
 /// The same for each spot on the surfaces.
@@ -219,7 +219,7 @@ impl Light {
             if samples < wanted.min(BAKED) {
                 return Ok((None, Some(self)));
             }
-            if let Some(light) = tracer.lightmap() {
+            if let Some(light) = tracer.lightmap()? {
                 renderer.set_light(light);
             }
             let frame = renderer.render(scene, &self.camera, o)?;

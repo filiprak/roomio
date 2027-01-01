@@ -1,5 +1,5 @@
 // Follows light backwards from the eye: through glass, from surface to surface,
-// until it ends at the sun or sky. Each run adds one sample to every pixel.
+// until it ends at the sun or sky. Each run adds a few samples to every pixel.
 
 struct Node {
     min: vec3f,
@@ -55,6 +55,9 @@ struct Window {
 @group(0) @binding(7) var<storage, read> lamps: array<Lamp>;
 @group(0) @binding(8) var outside_map: texture_2d<f32>;
 @group(0) @binding(9) var outside_sampler: sampler;
+// Seen from the sun: how far away the first solid thing is, and how much light
+// gets there through glass
+@group(0) @binding(10) var<storage, read_write> sun_map: array<vec2f>;
 
 const PI = 3.14159265;
 const FAR = 1e20;
@@ -65,10 +68,16 @@ const SOLID = 0u;
 const CUTOUT = 1u;
 const CLEAR = 2u;
 const MAX_BOUNCES = 10;
+/// Surfaces that a path meets at most, including glass.
+const MAX_STEPS = 32;
+/// Width of the map of sunlight in pixels; the same as in `tracer.rs`.
+const SUN_MAP = 2048.0;
 /// The disc of the sun, as the tangent of half its width.
 const SUN_RADIUS = 0.00465;
 
 var<private> pixel: u32;
+/// Which sample of the pixel a path is for.
+var<private> sample_number: u32;
 /// Number of the next decision along a path.
 var<private> decision: u32;
 
@@ -77,7 +86,7 @@ var<private> decision: u32;
 fn random2() -> vec2f {
     let s = hash(pixel + decision * 0x9e3779b9u);
     decision++;
-    let i = scramble(view.size.w, s);
+    let i = scramble(sample_number, s);
     var y = i;
     y ^= y >> 16u;
     y ^= (y & 0xff00ff00u) >> 8u;
@@ -298,8 +307,10 @@ fn open_way(o: vec3f, d: vec3f, limit: f32) -> f32 {
     var at = 0u;
     loop {
         let n = nodes[at];
-        let a = reach(n.min, n.max, o, inv, limit) < FAR;
-        let b = reach(n.min2, n.max2, o, inv, limit) < FAR;
+        let near_a = reach(n.min, n.max, o, inv, limit);
+        let near_b = reach(n.min2, n.max2, o, inv, limit);
+        let a = near_a < FAR;
+        let b = near_b < FAR;
         if a && n.count > 0u {
             light *= through(n.index, n.count, o, d, limit);
         }
@@ -312,10 +323,10 @@ fn open_way(o: vec3f, d: vec3f, limit: f32) -> f32 {
         let go_a = a && n.count == 0u;
         let go_b = b && n.count2 == 0u;
         if go_a && go_b {
-            stack[top] = n.index2;
+            stack[top] = select(n.index2, n.index, near_b < near_a);
             top++;
-        }
-        if go_a || go_b {
+            at = select(n.index, n.index2, near_b < near_a);
+        } else if go_a || go_b {
             at = select(n.index2, n.index, go_a);
         } else {
             if top == 0 {
@@ -407,6 +418,50 @@ fn sun_ray() -> vec3f {
     let r = random2();
     let disc = SUN_RADIUS * sqrt(r.x) * vec2f(cos(2.0 * PI * r.y), sin(2.0 * PI * r.y));
     return normalize(basis(view.sun.xyz) * vec3f(disc, 1.0));
+}
+
+/// Fills in the map of where the sun shines.
+@compute @workgroup_size(8, 8)
+fn map_sun(@builtin(global_invocation_id) id: vec3u) {
+    let at = vec2u(id.x, id.y + view.size.z);
+    if any(at >= view.size.xy) {
+        return;
+    }
+    let half_ = view.sun_map.w;
+    let p = ((vec2f(at) + 0.5) / vec2f(view.size.xy) * 2.0 - 1.0) * half_;
+    let o = view.sun_map.xyz + basis(view.sun.xyz) * vec3f(p, 2.0 * half_);
+    let d = -view.sun.xyz;
+    var travelled = 0.0;
+    var light = 1.0;
+    for (var i = 0; i < MAX_STEPS; i++) {
+        let hit = nearest(o + d * travelled, d, false);
+        if hit.t >= FAR {
+            travelled = FAR;
+            break;
+        }
+        let t = triangles[hit.triangle];
+        travelled += hit.t;
+        if bitcast<u32>(t.b.w) != CLEAR {
+            break;
+        }
+        light *= through(hit.triangle, 1u, o, d, FAR);
+        travelled += SKIN;
+    }
+    sun_map[at.y * view.size.x + at.x] = vec2f(travelled, light);
+}
+
+/// How much sunlight reaches a point on something solid, 0 to 1. Only as exact
+/// as the map, which is enough for light that bounces on from there.
+fn mapped_sun(p: vec3f, side: vec3f) -> f32 {
+    let half_ = view.sun_map.w;
+    let pixel_size = 2.0 * half_ / SUN_MAP;
+    let at = (p + side * pixel_size * 1.5 - view.sun_map.xyz) * basis(view.sun.xyz);
+    let q = vec2i(floor((at.xy / half_ * 0.5 + 0.5) * SUN_MAP));
+    if any(q < vec2i(0)) || any(q >= vec2i(i32(SUN_MAP))) {
+        return 1.0;
+    }
+    let first = sun_map[u32(q.y) * u32(SUN_MAP) + u32(q.x)];
+    return select(0.0, first.y, 2.0 * half_ - at.z <= first.x + pixel_size * 1.5);
 }
 
 /// How much a window matters at a point: about the part of the view it fills.
@@ -563,154 +618,175 @@ fn tame(c: vec3f, bounce: i32) -> vec3f {
     return c * min(1.0, limit / max(brightness(c), 1e-6));
 }
 
-/// What arrives at a point from a direction. `likely` is how likely it was to
-/// choose this direction for light scattered there, or negative for an eye.
-fn follow(eye: vec3f, ray: vec3f, likely: f32) -> Sample {
-    var out = Sample(vec3f(0.0), vec3f(1.0), 0.0, vec3f(0.0), FAR, false);
-    var o = eye;
-    var d = ray;
-    var weight = vec3f(1.0);
-    var bounce = select(0, 1, likely > 0.0);
+/// A way of light that is being followed, one step at a time.
+struct Path {
+    out: Sample,
+    o: vec3f,
+    d: vec3f,
+    weight: vec3f,
+    bounce: i32,
+    steps: i32,
     // Nothing but glass so far
-    var direct = likely <= 0.0;
+    direct: bool,
     // The same, or seen in the mirror image of a window.
-    var seen = direct;
+    seen: bool,
     // Last place where light was scattered, and how likely this way was;
     // negative if windows were not sampled there.
-    var from_ = eye;
-    var chance = likely;
-    var travelled = 0.0;
-    for (var steps = 0; steps < 32; steps++) {
-        // The same decision has the same number in all samples.
-        decision = u32(steps) * 8u + 1u;
-        let hit = nearest(o, d, direct);
-        if hit.t >= FAR {
-            if direct {
-                out.light += weight * background(o, d);
-            } else {
-                var share = 1.0;
-                if chance > 0.0 && view.counts.x > 0u {
-                    share = balance(chance, window_chance(from_, d));
-                }
-                out.light += tame(weight * surroundings(d) * share, bounce);
-            }
-            break;
-        }
-        travelled += hit.t;
-        let t = triangles[hit.triangle];
-        let m = materials[bitcast<u32>(t.a.w)];
-        let p = o + d * hit.t;
-        let face = normalize(cross(t.b.xyz, t.c.xyz));
-        let front = dot(face, d) < 0.0;
-        let side = select(-face, face, front);
-        let image = picture(m, texture_at(hit.triangle, hit.bary));
-        let base = m.color.rgb * image.rgb;
+    from_: vec3f,
+    chance: f32,
+    travelled: f32,
+}
 
-        if direct && m.emissive.w > 0.0 {
-            // Strongest at the outline.
-            out.selected = max(out.selected, 0.1 + 0.9 * pow(1.0 - abs(dot(face, d)), 2.5));
-        }
-        if bitcast<u32>(t.b.w) == CLEAR {
-            // Smooth panes are mirrors and tint what is behind them; rough ones,
-            // such as curtains, scatter part of the light.
-            let mirror = fresnel(abs(dot(face, d)), vec3f(0.04)).x;
-            let alpha = m.color.a * image.a;
-            let smooth_ = m.params.x < 0.15;
-            if !front {
-                o = p - side * SKIN;
-                continue;
-            }
-            // Look at the faint mirror image in a window more often than it is
-            // worth, or at night it would be a few bright dots.
-            let often = select(mirror, max(mirror, 0.5), direct);
-            let mirrored = random() < often;
-            weight *= select((1.0 - mirror) / max(1.0 - often, 1e-4), mirror / often, mirrored);
-            if mirrored {
-                d = reflect(d, side);
-                o = p + side * SKIN;
-                direct = false;
-                chance = -1.0;
-                bounce++;
-                continue;
-            }
-            if smooth_ {
-                weight *= 1.0 - alpha;
-            }
-            if smooth_ || random() >= alpha {
-                o = p - side * SKIN;
-                continue;
-            }
-        }
+/// Starts to find out what arrives at a point from a direction. `likely` is how
+/// likely it was to choose this direction for light scattered there, or negative
+/// for an eye.
+fn begin(eye: vec3f, ray: vec3f, likely: f32) -> Path {
+    let out = Sample(vec3f(0.0), vec3f(1.0), 0.0, vec3f(0.0), FAR, false);
+    let bounce = select(0, 1, likely > 0.0);
+    let direct = likely <= 0.0;
+    return Path(out, eye, ray, vec3f(1.0), bounce, 0, direct, direct, eye, likely, 0.0);
+}
 
-        out.buried |= steps == 0 && !front;
-        var n = normal_at(hit.triangle, hit.bary);
-        n = select(-n, n, front);
-        let v = -d;
-        if dot(n, v) <= 0.01 {
-            n = side;
-        }
-        let s = Surface(n, min(base, vec3f(0.95)), m.params.y, max(m.params.x * m.params.x, 0.002));
-        if out.distance == FAR {
-            out.color = s.base;
-            out.normal = n;
-            out.distance = travelled;
-        }
-        // Lamps are aimed at, so their light is counted already.
-        if m.params.w == 0.0 || seen {
-            out.light += weight * m.emissive.rgb;
-        }
-
-        let start = p + side * SKIN;
-        if view.sun_color.r > 0.0 {
-            let l = sun_ray();
-            let part = weight * reflected(s, v, l) * view.sun_color.rgb;
-            if dot(side, l) > 0.0 && brightness(part) > 1e-6 {
-                out.light += tame(part * open_sky(start, l), bounce);
+/// Goes on to the next surface. Returns whether the path goes on from there.
+fn step_on(path: ptr<function, Path>) -> bool {
+    // The same decision has the same number in all samples.
+    decision = u32(path.steps) * 8u + 1u;
+    path.steps++;
+    let hit = nearest(path.o, path.d, path.direct);
+    if hit.t >= FAR {
+        if path.direct {
+            path.out.light += path.weight * background(path.o, path.d);
+        } else {
+            var share = 1.0;
+            if path.chance > 0.0 && view.counts.x > 0u {
+                share = balance(path.chance, window_chance(path.from_, path.d));
             }
+            path.out.light += tame(path.weight * surroundings(path.d) * share, path.bounce);
         }
-        if view.counts.x > 0u {
-            let l = toward_window(start);
-            let likely = window_chance(start, l);
-            let part = weight * reflected(s, v, l);
-            if dot(side, l) > 0.0 && likely > 0.0 && brightness(part) > 1e-6 {
-                let share = balance(likely, scatter_chance(s, v, l)) / likely;
-                out.light += tame(part * surroundings(l) * open_sky(start, l) * share, bounce);
-            }
-        }
-
-        if view.counts.y > 0u {
-            let lamp = lamp_ray(start);
-            let part = weight * reflected(s, v, lamp.d) * lamp.light;
-            if dot(side, lamp.d) > 0.0 && brightness(part) > 1e-6 {
-                out.light += tame(part * open_way(start, lamp.d, lamp.distance), bounce);
-            }
-        }
-
-        if bounce >= MAX_BOUNCES {
-            break;
-        }
-        let l = scatter(s, v);
-        chance = scatter_chance(s, v, l);
-        if dot(side, l) <= 0.0 || dot(n, l) <= 0.0 || chance <= 0.0 {
-            break;
-        }
-        weight *= reflected(s, v, l) / chance;
-        seen = false;
-        // Dim paths end early, and the rest stands in for them.
-        if bounce >= 2 {
-            let go_on = min(max(weight.r, max(weight.g, weight.b)), 0.95);
-            if random() >= go_on {
-                break;
-            }
-            weight /= go_on;
-        }
-        o = start;
-        from_ = start;
-        d = l;
-        direct = false;
-        bounce++;
+        return false;
     }
-    return out;
+    path.travelled += hit.t;
+    let t = triangles[hit.triangle];
+    let m = materials[bitcast<u32>(t.a.w)];
+    let p = path.o + path.d * hit.t;
+    let face = normalize(cross(t.b.xyz, t.c.xyz));
+    let front = dot(face, path.d) < 0.0;
+    let side = select(-face, face, front);
+    let image = picture(m, texture_at(hit.triangle, hit.bary));
+    let base = m.color.rgb * image.rgb;
+
+    if path.direct && m.emissive.w > 0.0 {
+        // Strongest at the outline.
+        path.out.selected = max(path.out.selected, 0.1 + 0.9 * pow(1.0 - abs(dot(face, path.d)), 2.5));
+    }
+    if bitcast<u32>(t.b.w) == CLEAR {
+        // Smooth panes are mirrors and tint what is behind them; rough ones,
+        // such as curtains, scatter part of the light.
+        let mirror = fresnel(abs(dot(face, path.d)), vec3f(0.04)).x;
+        let alpha = m.color.a * image.a;
+        let smooth_ = m.params.x < 0.15;
+        if !front {
+            path.o = p - side * SKIN;
+            return path.steps < MAX_STEPS;
+        }
+        // Look at the faint mirror image in a window more often than it is
+        // worth, or at night it would be a few bright dots.
+        let often = select(mirror, max(mirror, 0.5), path.direct);
+        let mirrored = random() < often;
+        path.weight *= select((1.0 - mirror) / max(1.0 - often, 1e-4), mirror / often, mirrored);
+        if mirrored {
+            path.d = reflect(path.d, side);
+            path.o = p + side * SKIN;
+            path.direct = false;
+            path.chance = -1.0;
+            path.bounce++;
+            return path.steps < MAX_STEPS;
+        }
+        if smooth_ {
+            path.weight *= 1.0 - alpha;
+        }
+        if smooth_ || random() >= alpha {
+            path.o = p - side * SKIN;
+            return path.steps < MAX_STEPS;
+        }
+    }
+
+    path.out.buried |= path.steps == 1 && !front;
+    var n = normal_at(hit.triangle, hit.bary);
+    n = select(-n, n, front);
+    let v = -path.d;
+    if dot(n, v) <= 0.01 {
+        n = side;
+    }
+    let s = Surface(n, min(base, vec3f(0.95)), m.params.y, max(m.params.x * m.params.x, 0.002));
+    if path.out.distance == FAR {
+        path.out.color = s.base;
+        path.out.normal = n;
+        path.out.distance = path.travelled;
+    }
+    // Lamps are aimed at, so their light is counted already.
+    if m.params.w == 0.0 || path.seen {
+        path.out.light += path.weight * m.emissive.rgb;
+    }
+
+    let start = p + side * SKIN;
+    if view.sun_color.r > 0.0 {
+        let l = sun_ray();
+        let part = path.weight * reflected(s, v, l) * view.sun_color.rgb;
+        if dot(side, l) > 0.0 && brightness(part) > 1e-6 {
+            // Indoors most of these rays only find a ceiling, so look it up
+            // where nobody sees the edges of the shadows.
+            var sun = 0.0;
+            if path.bounce == 0 || bitcast<u32>(t.b.w) == CLEAR {
+                sun = open_sky(start, l);
+            } else {
+                sun = mapped_sun(start, side);
+            }
+            path.out.light += tame(part * sun, path.bounce);
+        }
+    }
+    if view.counts.x > 0u {
+        let l = toward_window(start);
+        let likely = window_chance(start, l);
+        let part = path.weight * reflected(s, v, l);
+        if dot(side, l) > 0.0 && likely > 0.0 && brightness(part) > 1e-6 {
+            let share = balance(likely, scatter_chance(s, v, l)) / likely;
+            path.out.light += tame(part * surroundings(l) * open_sky(start, l) * share, path.bounce);
+        }
+    }
+
+    if view.counts.y > 0u {
+        let lamp = lamp_ray(start);
+        let part = path.weight * reflected(s, v, lamp.d) * lamp.light;
+        if dot(side, lamp.d) > 0.0 && brightness(part) > 1e-6 {
+            path.out.light += tame(part * open_way(start, lamp.d, lamp.distance), path.bounce);
+        }
+    }
+
+    if path.bounce >= MAX_BOUNCES {
+        return false;
+    }
+    let l = scatter(s, v);
+    path.chance = scatter_chance(s, v, l);
+    if dot(side, l) <= 0.0 || dot(n, l) <= 0.0 || path.chance <= 0.0 {
+        return false;
+    }
+    path.weight *= reflected(s, v, l) / path.chance;
+    path.seen = false;
+    // Dim paths end early, and the rest stands in for them.
+    if path.bounce >= 2 {
+        let go_on = min(max(path.weight.r, max(path.weight.g, path.weight.b)), 0.95);
+        if random() >= go_on {
+            return false;
+        }
+        path.weight /= go_on;
+    }
+    path.o = start;
+    path.from_ = start;
+    path.d = l;
+    path.direct = false;
+    path.bounce++;
+    return path.steps < MAX_STEPS;
 }
 
 @compute @workgroup_size(8, 8)
@@ -721,24 +797,46 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     let i = at.y * view.size.x + at.x;
     pixel = hash(at.x ^ hash(at.y));
-    let first = view.size.w == 0u;
-    // The first sample decides which surface the pixel shows, for the denoiser.
-    let middle = select(random2(), vec2f(0.5), first);
-    let s = follow(view.eye.xyz, view_ray(vec2f(at) + middle), -1.0);
-    // One broken sample must not blacken the pixel for good.
-    let ok = all(s.light >= vec3f(0.0)) && all(s.light < vec3f(1e6));
-    let light = select(vec3f(0.0), s.light, ok);
-    let plain = brightness(light / max(s.color, vec3f(0.02)));
-    let light_and_square = vec4f(light, plain * plain);
-    let color = vec4f(s.color, s.selected);
-    if first {
-        light_sum[i] = light_and_square;
-        color_sum[i] = color;
-        shape[i] = vec4f(s.normal, min(s.distance, 1e4));
-    } else {
-        light_sum[i] += light_and_square;
-        color_sum[i] += color;
+    var light = vec4f(0.0);
+    var color = vec4f(0.0);
+    sample_number = view.size.w;
+    var path = look(at);
+    // Pixels work in groups that wait for each other. Starting the next path
+    // as soon as one ends leaves less to wait for than one sample at a time.
+    loop {
+        if step_on(&path) {
+            continue;
+        }
+        let s = path.out;
+        // One broken sample must not blacken the pixel for good.
+        let ok = all(s.light >= vec3f(0.0)) && all(s.light < vec3f(1e6));
+        let new_light = select(vec3f(0.0), s.light, ok);
+        let plain = brightness(new_light / max(s.color, vec3f(0.02)));
+        light += vec4f(new_light, plain * plain);
+        color += vec4f(s.color, s.selected);
+        if sample_number == 0u {
+            shape[i] = vec4f(s.normal, min(s.distance, 1e4));
+        }
+        sample_number++;
+        if sample_number >= view.size.w + view.counts.z {
+            break;
+        }
+        path = look(at);
     }
+    if view.size.w > 0u {
+        light += light_sum[i];
+        color += color_sum[i];
+    }
+    light_sum[i] = light;
+    color_sum[i] = color;
+}
+
+/// Starts a path from the eye through a pixel.
+fn look(at: vec2u) -> Path {
+    decision = 0u;
+    // The first sample decides which surface the pixel shows, for the denoiser.
+    let middle = select(random2(), vec2f(0.5), sample_number == 0u);
+    return begin(view.eye.xyz, view_ray(vec2f(at) + middle), -1.0);
 }
 
 // --- Lightmap ---------------------------------------------------------------
@@ -754,7 +852,15 @@ struct Spot {
 
 const NONE = 0xffffffffu;
 
-/// Adds a sample of the light that arrives at every spot, except straight from
+/// A place to light.
+struct Place {
+    start: vec3f,
+    n: vec3f,
+    // Where the triangle faces, as `n` is smoothed
+    side: vec3f,
+}
+
+/// Adds samples of the light that arrives at every spot, except straight from
 /// the sun. The sums hold: light and its squared brightness; position and how
 /// often the spot was inside something; normal and whether there is a spot.
 @compute @workgroup_size(8, 8)
@@ -782,45 +888,68 @@ fn bake(@builtin(global_invocation_id) id: vec3u) {
     if dot(n, side) <= 0.0 {
         n = side;
     }
-    let start = p + side * SKIN;
+    let place = Place(p + side * SKIN, n, side);
 
+    var sum = vec4f(0.0);
+    var buried = 0.0;
+    sample_number = view.size.w;
+    var path = look_around(place);
+    // See `main`.
+    loop {
+        // Paths into the surface are over before they start.
+        if path.steps < MAX_STEPS && step_on(&path) {
+            continue;
+        }
+        let light = path.out.light;
+        if all(light >= vec3f(0.0)) && all(light < vec3f(1e6)) {
+            let bright = brightness(light);
+            sum += vec4f(light, bright * bright);
+        }
+        buried += f32(path.out.buried);
+        sample_number++;
+        if sample_number >= view.size.w + view.counts.z {
+            break;
+        }
+        path = look_around(place);
+    }
+    if first {
+        light_sum[i] = sum;
+        color_sum[i] = vec4f(p, buried);
+        shape[i] = vec4f(n, 1.0);
+    } else {
+        light_sum[i] += sum;
+        color_sum[i].w += buried;
+    }
+}
+
+/// Starts a path from a place on a surface, with the light that it gets
+/// straight from windows and lamps.
+fn look_around(at: Place) -> Path {
     var light = vec3f(0.0);
-    // Numbers that `follow` does not get to.
+    // Numbers that `step_on` does not get to.
     decision = 1000u;
     if view.counts.x > 0u {
-        let l = toward_window(start);
-        let likely = window_chance(start, l);
-        let even = dot(n, l) / PI;
-        if even > 0.0 && likely > 0.0 && dot(side, l) > 0.0 {
-            light += surroundings(l) * open_sky(start, l) * even * balance(likely, even) / likely;
+        let l = toward_window(at.start);
+        let likely = window_chance(at.start, l);
+        let even = dot(at.n, l) / PI;
+        if even > 0.0 && likely > 0.0 && dot(at.side, l) > 0.0 {
+            light += surroundings(l) * open_sky(at.start, l) * even * balance(likely, even) / likely;
         }
     }
     if view.counts.y > 0u {
-        let lamp = lamp_ray(start);
-        let even = dot(n, lamp.d) / PI;
-        if even > 0.0 && lamp.light.g > 0.0 && dot(side, lamp.d) > 0.0 {
-            light += lamp.light * even * open_way(start, lamp.d, lamp.distance);
+        let lamp = lamp_ray(at.start);
+        let even = dot(at.n, lamp.d) / PI;
+        if even > 0.0 && lamp.light.g > 0.0 && dot(at.side, lamp.d) > 0.0 {
+            light += lamp.light * even * open_way(at.start, lamp.d, lamp.distance);
         }
     }
     let r = random2();
     let turn = vec2f(cos(2.0 * PI * r.y), sin(2.0 * PI * r.y));
-    let l = basis(n) * vec3f(turn * sqrt(r.x), sqrt(1.0 - r.x));
-    var buried = 0.0;
-    if dot(side, l) > 0.0 {
-        let s = follow(start, l, max(dot(n, l), 1e-4) / PI);
-        light += s.light;
-        buried = f32(s.buried);
+    let l = basis(at.n) * vec3f(turn * sqrt(r.x), sqrt(1.0 - r.x));
+    var path = begin(at.start, l, max(dot(at.n, l), 1e-4) / PI);
+    path.out.light = light;
+    if dot(at.side, l) <= 0.0 {
+        path.steps = MAX_STEPS;
     }
-    let ok = all(light >= vec3f(0.0)) && all(light < vec3f(1e6));
-    light = select(vec3f(0.0), light, ok);
-    let bright = brightness(light);
-    let new_light = vec4f(light, bright * bright);
-    if first {
-        light_sum[i] = new_light;
-        color_sum[i] = vec4f(p, buried);
-        shape[i] = vec4f(n, 1.0);
-    } else {
-        light_sum[i] += new_light;
-        color_sum[i].w += buried;
-    }
+    return path;
 }
