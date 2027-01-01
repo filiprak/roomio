@@ -22,6 +22,8 @@ impl Offscreen {
             gpui_platform::current_headless_renderer()
         });
         cx.update(crate::init);
+        // Time stands still here, so nothing would ever finish fading in.
+        cx.update(|cx| cx.set_reduce_motion(true));
         let window = cx.open_window(size, build)?.into();
         cx.run_until_parked();
         Ok(Self { cx, window })

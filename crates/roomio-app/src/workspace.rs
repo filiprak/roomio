@@ -12,17 +12,19 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{
-    ActiveTheme, Root, Sizable, TitleBar, WindowExt,
-    button::{Button, ButtonVariants},
-    input::{Input, InputEvent, InputState},
+    ActiveTheme, Root, TitleBar, WindowExt,
+    button::ButtonVariants,
+    input::{InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
     notification::Notification,
     scroll::ScrollableElement,
 };
 use roomio_core::{Command, OpeningKind, Project, Pt, pt};
 use roomio_io::Up;
-use roomio_store::{Entry, Store};
-use roomio_ui::{IconName, Section, Segmented, ToolButton, chrome, hint, palette, space, text};
+use roomio_store::{Entry, Settings, SettingsFile, Store, Theme};
+use roomio_ui::{
+    IconName, Section, Segmented, ToolButton, button, chrome, hint, input, palette, space, text,
+};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -54,7 +56,9 @@ pub struct Workspace {
     pub(crate) underlay: UnderlayImage,
     pub(crate) color_input: Entity<InputState>,
     pub(crate) tile_input: Entity<InputState>,
-    dark: bool,
+    settings_file: SettingsFile,
+    /// What the settings file says, as applied to the app.
+    pub(crate) settings: Settings,
     /// Where the plan is in the window.
     plan_bounds: Bounds<Pixels>,
     /// The first time the plan gets its size it also gets a sensible view.
@@ -65,7 +69,12 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Store,
+        settings_file: SettingsFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let version_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("Name, e.g. Open kitchen"));
         let enter = cx.subscribe_in(&version_name, window, |this, _, event, window, cx| {
@@ -87,6 +96,9 @@ impl Workspace {
                     if this.editor.refresh() {
                         cx.notify();
                     }
+                    if let Ok(settings) = this.settings_file.load() {
+                        this.apply_settings(settings, cx);
+                    }
                 });
                 if alive.is_err() {
                     break;
@@ -96,8 +108,18 @@ impl Workspace {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let settings = settings_file.load().unwrap_or_else(|e| {
+            // The window's root does not exist yet.
+            window.defer(cx, move |window, cx| {
+                window.push_notification(Notification::warning(e.to_string()), cx)
+            });
+            Settings::default()
+        });
+        roomio_ui::set_dark(settings.theme == Theme::Dark, cx);
+        let mut editor = Editor::new(store);
+        editor.grid = settings.grid;
         Self {
-            editor: Editor::new(store),
+            editor,
             focus,
             fields: Fields::default(),
             viewport: Viewport::default(),
@@ -109,7 +131,8 @@ impl Workspace {
             underlay: UnderlayImage::default(),
             color_input: cx.new(|cx| InputState::new(window, cx).placeholder("#a9b8a0")),
             tile_input: cx.new(|cx| InputState::new(window, cx).default_value("1 m")),
-            dark: false,
+            settings_file,
+            settings,
             plan_bounds: Bounds::default(),
             fitted: false,
             space: false,
@@ -121,6 +144,33 @@ impl Workspace {
     /// Applies one command, as from a button.
     pub(crate) fn run(&mut self, command: Command, cx: &mut Context<Self>) {
         self.editor.commit(vec![command]);
+        cx.notify();
+    }
+
+    /// Changes the settings, now and for the next start.
+    pub(crate) fn change_settings(
+        &mut self,
+        change: impl FnOnce(&mut Settings),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.settings_file.update(change) {
+            Ok(settings) => self.apply_settings(settings, cx),
+            Err(e) => window.push_notification(Notification::error(e.to_string()), cx),
+        }
+    }
+
+    fn apply_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        if self.settings == settings {
+            return;
+        }
+        if self.settings.theme != settings.theme {
+            roomio_ui::set_dark(settings.theme == Theme::Dark, cx);
+            self.clear_previews(cx);
+            cx.refresh_windows();
+        }
+        self.editor.grid = settings.grid;
+        self.settings = settings;
         cx.notify();
     }
 
@@ -153,6 +203,7 @@ impl Workspace {
     fn open_store(&mut self, store: Store, cx: &mut Context<Self>) {
         crate::recent::remember(store.path());
         self.editor = Editor::new(store);
+        self.editor.grid = self.settings.grid;
         self.fields = Fields::default();
         self.viewport.reset();
         self.clear_previews(cx);
@@ -288,6 +339,7 @@ impl Workspace {
                 "d" => self.editor.duplicate_selection(),
                 "n" => self.new_file(window, cx),
                 "o" => self.open_file(window, cx),
+                "," => self.open_settings(window, cx),
                 _ => return,
             }
         } else if let Some(direction) = arrow {
@@ -310,7 +362,7 @@ impl Workspace {
                 "o" => self.editor.set_tool(Tool::Opening(OpeningKind::Opening)),
                 "f" => self.library = !self.library,
                 "t" => self.editor.turn_selection(),
-                "g" => self.editor.grid = !self.editor.grid,
+                "g" => self.change_settings(|s| s.grid = !s.grid, window, cx),
                 "0" => self.fit(),
                 "1" => self.set_show(Show::Plan),
                 "2" => self.set_show(Show::Both),
@@ -348,37 +400,30 @@ impl Workspace {
         let project = self.editor.project();
         let floors: Vec<_> = project.floors.iter().map(|f| (f.id, f.name.clone())).collect();
         let this = cx.entity();
-        let menu = Button::new("menu")
-            .ghost()
-            .small()
-            .label(project.name.clone())
-            .dropdown_caret(true)
-            .dropdown_menu({
-                let this = this.clone();
-                move |menu, _, _| {
-                    let item =
+        let menu =
+            button("menu").ghost().label(project.name.clone()).dropdown_caret(true).dropdown_menu(
+                {
+                    let this = this.clone();
+                    move |menu, _, _| {
+                        let item =
                         |label: &'static str, f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
                             let this = this.clone();
                             PopupMenuItem::new(label).on_click(move |_, window, cx| {
                                 this.update(cx, |t, cx| f(t, window, cx))
                             })
                         };
-                    menu.item(item("New project…", Self::new_file))
-                        .item(item("Open project…", Self::open_file))
-                        .separator()
-                        .item(item("Import plan image…", Self::import_plan))
-                        .separator()
-                        .item(item("Switch light and dark", |this, _, cx| {
-                            this.dark = !this.dark;
-                            roomio_ui::set_dark(this.dark, cx);
-                            this.clear_previews(cx);
-                        }))
-                }
-            });
+                        menu.item(item("New project…", Self::new_file))
+                            .item(item("Open project…", Self::open_file))
+                            .separator()
+                            .item(item("Import plan image…", Self::import_plan))
+                            .separator()
+                            .item(item("Settings…", Self::open_settings))
+                    }
+                },
+            );
         let current = self.editor.floor().id;
-        let floor_menu = Button::new("floors")
+        let floor_menu = button("floors")
             .ghost()
-            .small()
             .label(self.editor.floor().name.clone())
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
@@ -435,7 +480,14 @@ impl Workspace {
                 )
                 .child(div().flex_1())
                 .child(show)
-                .child(div().w(space::S)),
+                .child(
+                    ToolButton::new("settings", IconName::Settings, "Settings")
+                        .shortcut("Ctrl+,")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                        ),
+                )
+                .child(div().w(space::XS)),
         )
     }
 
@@ -524,7 +576,7 @@ impl Workspace {
                         .child(format!("{w} × {d} × {h}")),
                 )
                 .when(own && active, |d| {
-                    d.child(Button::new(("remove-model", i)).small().label("Remove").on_click({
+                    d.child(button(("remove-model", i)).label("Remove").on_click({
                         let key = m.key.clone();
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
@@ -540,17 +592,16 @@ impl Workspace {
         });
         let rows: Vec<_> = rows.collect();
         let this = cx.entity();
-        let import =
-            Button::new("import").small().label("Import…").dropdown_menu(move |menu, _, _| {
-                let item = |label: &'static str, up: Up| {
-                    let this = this.clone();
-                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        this.update(cx, |t, cx| t.import_model(up, window, cx))
-                    })
-                };
-                menu.item(item("GLB, glTF or OBJ model…", Up::Y))
-                    .item(item("Model that arrives lying down (Z up)…", Up::Z))
-            });
+        let import = button("import").label("Import…").dropdown_menu(move |menu, _, _| {
+            let item = |label: &'static str, up: Up| {
+                let this = this.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    this.update(cx, |t, cx| t.import_model(up, window, cx))
+                })
+            };
+            menu.item(item("GLB, glTF or OBJ model…", Up::Y))
+                .item(item("Model that arrives lying down (Z up)…", Up::Z))
+        });
         div()
             .w(px(220.0))
             .flex_none()
@@ -648,7 +699,7 @@ impl Workspace {
                             .border_color(p.line)
                             .child(div().text_size(text::TITLE).child("Start with a room"))
                             .child(hint("Drag out its walls, then add doors and windows.", cx))
-                            .child(Button::new("start").primary().label("Draw room").on_click(
+                            .child(button("start").primary().label("Draw room").on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.tool(Tool::Room, window, cx)
                                 }),
@@ -711,13 +762,13 @@ impl Workspace {
         div()
             .child(
                 Section::new("Versions")
-                    .child(Input::new(&self.version_name).small())
-                    .child(Button::new("save").small().primary().label("Save version").on_click(
-                        cx.listener(|this, _, window, cx| {
+                    .child(input(&self.version_name))
+                    .child(button("save").primary().label("Save version").on_click(cx.listener(
+                        |this, _, window, cx| {
                             this.save_version(window, cx);
                             this.report(window, cx);
-                        }),
-                    ))
+                        },
+                    )))
                     .when(none, |s| {
                         s.child(hint(
                             "Everything is saved as you go. Name a version to find it again later.",
@@ -752,8 +803,7 @@ impl Workspace {
             .child(if e.is_current {
                 div().text_size(text::LABEL).text_color(p.ok).child("Current").into_any_element()
             } else {
-                Button::new((kind, id as usize))
-                    .small()
+                button((kind, id as usize))
                     .ghost()
                     .label("Restore")
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -880,9 +930,14 @@ impl Render for Workspace {
 }
 
 /// Builds the window content around a project file.
-pub fn open(store: Store, window: &mut Window, cx: &mut gpui::App) -> Entity<Root> {
+pub fn open(
+    store: Store,
+    settings: SettingsFile,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> Entity<Root> {
     crate::recent::remember(store.path());
-    let view = cx.new(|cx| Workspace::new(store, window, cx));
+    let view = cx.new(|cx| Workspace::new(store, settings, window, cx));
     cx.new(|cx| Root::new(view, window, cx))
 }
 

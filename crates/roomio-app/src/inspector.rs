@@ -7,14 +7,14 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::{
-    Sizable, WindowExt,
-    button::{Button, ButtonVariants},
+    WindowExt,
+    button::ButtonVariants,
     input::{Input, InputEvent, InputState},
     notification::Notification,
     tooltip::Tooltip,
 };
-use roomio_core::{Command, Id, Material, OpeningKind, UnitSystem};
-use roomio_ui::{Section, Segmented, chrome, field, hint, palette, space};
+use roomio_core::{Command, Id, Material, OpeningKind};
+use roomio_ui::{Section, button, chrome, field, hint, input, palette, space};
 use std::rc::Rc;
 
 type Pick = Rc<dyn Fn(&str, &mut App)>;
@@ -63,7 +63,7 @@ pub struct Fields {
 impl Fields {
     fn input(&self, prop: Prop) -> Option<Input> {
         let f = self.list.iter().find(|f| f.prop == prop)?;
-        Some(Input::new(&f.input).small())
+        Some(input(&f.input))
     }
 }
 
@@ -296,33 +296,7 @@ impl Workspace {
             facade: Some(facade),
         });
         div()
-            .child(
-                Section::new("Project").child(self.row("Name", Prop::ProjectName, cx)).child(
-                    field(
-                        "Units",
-                        Segmented::new("units", ["Metric", "Imperial"], units as usize)
-                            .fill()
-                            .on_select({
-                                let this = cx.entity();
-                                move |i, _, cx| {
-                                    let units =
-                                        [UnitSystem::Metric, UnitSystem::Imperial][i.min(1)];
-                                    this.update(cx, |this, cx| {
-                                        this.run(
-                                            Command::SetProject {
-                                                name: None,
-                                                units: Some(units),
-                                                facade: None,
-                                            },
-                                            cx,
-                                        )
-                                    });
-                                }
-                            }),
-                        cx,
-                    ),
-                ),
-            )
+            .child(Section::new("Project").child(self.row("Name", Prop::ProjectName, cx)))
             .child(
                 Section::new("Floor")
                     .child(self.row("Name", Prop::FloorName, cx))
@@ -403,14 +377,14 @@ impl Workspace {
                     .child(self.row("Length", Prop::WallLength, cx))
                     .child(self.row("Thickness", Prop::WallThickness, cx))
                     .child(self.row("Height", Prop::WallHeight, cx))
-                    .child(Button::new("split").small().label("Add corner in the middle").on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    .child(button("split").label("Add corner in the middle").on_click(cx.listener(
+                        move |this, _, _, cx| {
                             if let Some(w) = this.editor.floor().wall(id) {
                                 let at = w.at(w.len() / 2.0);
                                 this.run(Command::SplitWall { id, at }, cx);
                             }
-                        }),
-                    ))
+                        },
+                    )))
                     .child(hint("Drag the round handles to move a corner.", cx)),
             )
             .child(self.delete_section("Delete wall", cx))
@@ -445,16 +419,12 @@ impl Workspace {
                             div()
                                 .flex()
                                 .gap(space::S)
-                                .child(Button::new("hinge").small().label("Swap hinge").on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.run(flip(true, false), cx)
-                                    }),
-                                ))
-                                .child(Button::new("side").small().label("Swap side").on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.run(flip(false, true), cx)
-                                    }),
-                                )),
+                                .child(button("hinge").label("Swap hinge").on_click(cx.listener(
+                                    move |this, _, _, cx| this.run(flip(true, false), cx),
+                                )))
+                                .child(button("side").label("Swap side").on_click(cx.listener(
+                                    move |this, _, _, cx| this.run(flip(false, true), cx),
+                                ))),
                         )
                     }),
             )
@@ -490,26 +460,25 @@ impl Workspace {
                         div()
                             .flex()
                             .gap(space::S)
-                            .child(Button::new("turn").small().label("Turn 90°").on_click(
-                                cx.listener(|this, _, _, cx| {
+                            .child(button("turn").label("Turn 90°").on_click(cx.listener(
+                                |this, _, _, cx| {
                                     this.editor.turn_selection();
                                     cx.notify();
-                                }),
-                            ))
-                            .child(Button::new("copy").small().label("Duplicate").on_click(
-                                cx.listener(|this, _, _, cx| {
+                                },
+                            )))
+                            .child(button("copy").label("Duplicate").on_click(cx.listener(
+                                |this, _, _, cx| {
                                     this.editor.duplicate_selection();
                                     cx.notify();
-                                }),
-                            )),
+                                },
+                            ))),
                     ),
             )
             .child(
                 Section::new("Material")
                     .when(has_override, |s| {
                         s.action(
-                            Button::new("original")
-                                .small()
+                            button("original")
                                 .ghost()
                                 .label("Use original")
                                 .on_click(move |_, _, cx| original("", cx)),
@@ -526,14 +495,12 @@ impl Workspace {
         label: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div().p(space::M).child(
-            Button::new("delete").small().danger().outline().label(label).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.editor.delete_selection();
-                    cx.notify();
-                },
-            )),
-        )
+        div().p(space::M).child(button("delete").danger().outline().label(label).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.editor.delete_selection();
+                cx.notify();
+            }),
+        ))
     }
 
     /// Turns a picked material key into a command and runs it.

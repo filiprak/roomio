@@ -2,9 +2,9 @@
 //! `gallery --shot out.png` renders it offscreen instead of opening a window.
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Root, Sizable,
-    button::{Button, ButtonVariants},
-    input::{Input, InputState},
+    ActiveTheme, Root,
+    button::ButtonVariants,
+    input::InputState,
     slider::{Slider, SliderState},
     switch::Switch,
 };
@@ -87,12 +87,12 @@ impl Render for Gallery {
                                         .into_select(),
                                     ),
                             )
-                            .child(Button::new("dark").small().label("Switch theme").on_click(
-                                cx.listener(|this, _, _, cx| {
+                            .child(button("dark").label("Switch theme").on_click(cx.listener(
+                                |this, _, _, cx| {
                                     this.dark = !this.dark;
                                     set_dark(this.dark, cx);
-                                }),
-                            )),
+                                },
+                            ))),
                     )
                     .child(div().flex().flex_wrap().gap(space::M).children(swatches.map(
                         |(name, color)| {
@@ -124,11 +124,11 @@ impl Render for Gallery {
                     .border_color(p.line)
                     .child(
                         Section::new("Wall")
-                            .child(field("Thickness", Input::new(&self.width).small(), cx))
+                            .child(field("Thickness", input(&self.width), cx))
                             .child(field("Sun height", Slider::new(&self.sun), cx))
                             .child(field(
                                 "Load-bearing",
-                                Switch::new("on").small().checked(self.on).on_click(cx.listener(
+                                Switch::new("on").checked(self.on).on_click(cx.listener(
                                     |this, v: &bool, _, cx| {
                                         this.on = *v;
                                         cx.notify();
@@ -141,10 +141,11 @@ impl Render for Gallery {
                         Section::new("Buttons").child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .gap(space::S)
-                                .child(Button::new("a").small().primary().label("Save version"))
-                                .child(Button::new("b").small().label("Cancel"))
-                                .child(Button::new("c").small().danger().label("Delete")),
+                                .child(button("a").primary().label("Save version"))
+                                .child(button("b").label("Cancel"))
+                                .child(button("c").danger().label("Delete")),
                         ),
                     ),
             )

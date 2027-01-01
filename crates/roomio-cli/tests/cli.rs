@@ -185,3 +185,22 @@ fn renders_a_picture() {
         assert!(image.pixels().any(|p| p != first), "the picture is not empty");
     }
 }
+
+#[test]
+fn remembers_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_roomio"))
+            .env("XDG_CONFIG_HOME", dir.path())
+            .args(["--json", "settings"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    assert_eq!(run(&[]), serde_json::json!({ "theme": "light", "grid": true }));
+    run(&["--theme", "dark"]);
+    run(&["--grid", "false"]);
+    assert_eq!(run(&[]), serde_json::json!({ "theme": "dark", "grid": false }));
+}

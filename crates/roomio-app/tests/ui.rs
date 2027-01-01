@@ -6,21 +6,29 @@ use gpui::{
 };
 use image::RgbaImage;
 use roomio_app::workspace;
-use roomio_core::{Command, Project, pt};
+use roomio_core::{Command, Project, UnitSystem, pt};
 use roomio_io::{Up, import};
-use roomio_store::Store;
+use roomio_store::{Settings, SettingsFile, Store, Theme};
 use roomio_ui::testing::Offscreen;
 use std::path::PathBuf;
-use std::sync::Once;
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::time::Duration;
 
 /// Where "Set scale" is when nothing is selected.
-const SCALE_BUTTON: (f32, f32) = (1050.0, 394.0);
+const SCALE_BUTTON: (f32, f32) = (1050.0, 418.0);
+
+/// In the settings dialog.
+const DARK_BUTTON: (f32, f32) = (760.0, 178.0);
+const IMPERIAL_BUTTON: (f32, f32) = (760.0, 294.0);
 
 struct App {
     off: Offscreen,
     file: PathBuf,
     _dir: tempfile::TempDir,
+    /// One window at a time: opening a graphics device crashes while another
+    /// thread uses Vulkan (see `Engine::start`). Comes last, to be let go after
+    /// the window.
+    _turn: MutexGuard<'static, ()>,
 }
 
 /// The plan starts right of the 44 px toolbar and below the 44 px title bar.
@@ -33,6 +41,8 @@ impl App {
         Self::prepared(commands, |_| {})
     }
     fn prepared(commands: &str, prepare: impl FnOnce(&mut Store)) -> Self {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         static ENV: Once = Once::new();
         // SAFETY: every test waits here before it does anything that reads the
         // environment.
@@ -45,12 +55,28 @@ impl App {
             store.apply(&commands).unwrap();
         }
         prepare(&mut store);
-        let off =
-            Offscreen::open(size(px(1280.0), px(800.0)), |w, cx| workspace::open(store, w, cx))
-                .unwrap();
-        let mut app = Self { off, file, _dir: dir };
+        let settings = SettingsFile::at(dir.path().join("settings.json"));
+        let mut app = Self { off: Self::window(store, settings), file, _dir: dir, _turn: turn };
         app.off.screenshot().unwrap();
         app
+    }
+    fn window(store: Store, settings: SettingsFile) -> Offscreen {
+        Offscreen::open(size(px(1280.0), px(800.0)), |w, cx| {
+            workspace::open(store, settings, w, cx)
+        })
+        .unwrap()
+    }
+    fn settings(&self) -> SettingsFile {
+        SettingsFile::at(self.file.with_file_name("settings.json"))
+    }
+    /// Closes the app and starts it again.
+    fn restart(self) -> Self {
+        let settings = self.settings();
+        let Self { off, file, _dir, _turn } = self;
+        drop(off);
+        let mut off = Self::window(Store::open(&file).unwrap(), settings);
+        off.screenshot().unwrap();
+        Self { off, file, _dir, _turn }
     }
     fn saved(&self) -> Project {
         Store::open(&self.file).unwrap().project().clone()
@@ -254,4 +280,39 @@ fn shows_imports_and_scales_a_plan_image() {
     assert!(after.mm_per_px != before.mm_per_px, "the image was scaled");
     app.settle();
     app.shot("scaled");
+}
+
+#[test]
+fn settings_survive_a_restart() {
+    let mut app = App::start("[]");
+    let paper = |app: &mut App| app.off.screenshot().unwrap().get_pixel(200, 1400).0[0];
+    assert!(paper(&mut app) > 200, "light at first");
+
+    app.key(",", Modifiers { control: true, ..Default::default() });
+    app.settle();
+    app.shot("settings-light");
+    app.click(DARK_BUTTON.0, DARK_BUTTON.1);
+    app.settle();
+    app.shot("settings-dark");
+    assert_eq!(app.settings().load().unwrap().theme, Theme::Dark);
+    app.click(IMPERIAL_BUTTON.0, IMPERIAL_BUTTON.1);
+    assert_eq!(app.saved().units, UnitSystem::Imperial);
+    app.key("escape", Modifiers::default());
+    app.settle();
+
+    // The keyboard is back with the plan.
+    app.keys("g");
+    let saved = Settings { theme: Theme::Dark, grid: false };
+    assert_eq!(app.settings().load().unwrap(), saved);
+
+    let mut app = app.restart();
+    app.settle();
+    app.shot("restarted");
+    assert!(paper(&mut app) < 80, "still dark");
+    assert_eq!(app.settings().load().unwrap(), saved);
+
+    // A change from outside, as by `roomio settings`, shows up by itself.
+    app.settings().update(|s| s.theme = Theme::Light).unwrap();
+    app.off.cx.advance_clock(Duration::from_secs(1));
+    assert!(paper(&mut app) > 200, "light again");
 }

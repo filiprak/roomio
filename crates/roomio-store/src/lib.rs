@@ -8,6 +8,10 @@
 //! Several processes may use one file at the same time. Every edit runs in a
 //! transaction on top of the newest state, whoever wrote it.
 
+mod settings;
+
+pub use settings::{Settings, SettingsError, SettingsFile, Theme};
+
 use roomio_core::{Command, CommandError, Id, Project};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};

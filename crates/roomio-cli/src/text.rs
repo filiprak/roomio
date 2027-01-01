@@ -2,6 +2,7 @@
 
 use roomio_core::{Material, Model, OpeningKind, Report, UnitSystem};
 use roomio_store::Entry;
+use roomio_store::{Settings, Theme};
 use std::fmt::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -73,6 +74,14 @@ pub fn report(r: &Report) -> String {
         }
     }
     s
+}
+
+pub fn settings(s: &Settings) -> String {
+    let theme = match s.theme {
+        Theme::Light => "light",
+        Theme::Dark => "dark",
+    };
+    format!("Theme: {theme}\nSnap to grid: {}", if s.grid { "on" } else { "off" })
 }
 
 pub fn models(list: &[&Model], u: UnitSystem) -> String {

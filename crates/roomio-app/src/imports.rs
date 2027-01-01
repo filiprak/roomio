@@ -8,15 +8,11 @@ use gpui::{
     AnyElement, App, Context, IntoElement, ObjectFit, ParentElement, PathPromptOptions,
     RenderImage, Styled, StyledImage, Window, div, img, px,
 };
-use gpui_component::{
-    Sizable,
-    button::{Button, ButtonVariants},
-    input::Input,
-};
+use gpui_component::button::ButtonVariants;
 use roomio_core::{Command, Material, Project};
 use roomio_io::{Picture, Up, import};
 use roomio_store::Store;
-use roomio_ui::{Section, field, hint, palette, space};
+use roomio_ui::{Section, button, field, hint, input, palette, space};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -232,31 +228,25 @@ impl Workspace {
                             .child(self.chip(&m)),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(m.name))
-                    .child(
-                        Button::new(("remove-material", i))
-                            .small()
-                            .ghost()
-                            .label("Remove")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.run(Command::RemoveMaterial { key: key.clone() }, cx);
-                                this.report(window, cx);
-                            })),
-                    )
+                    .child(button(("remove-material", i)).ghost().label("Remove").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.run(Command::RemoveMaterial { key: key.clone() }, cx);
+                            this.report(window, cx);
+                        }),
+                    ))
             })
             .collect();
         Section::new("Own materials")
             .children(rows)
-            .child(field("Colour", Input::new(&self.color_input).small(), cx))
+            .child(field("Colour", input(&self.color_input), cx))
             .child(
-                Button::new("add-color")
-                    .small()
+                button("add-color")
                     .label("Add colour")
                     .on_click(cx.listener(|this, _, window, cx| this.add_color(window, cx))),
             )
-            .child(field("Image width", Input::new(&self.tile_input).small(), cx))
+            .child(field("Image width", input(&self.tile_input), cx))
             .child(
-                Button::new("add-texture")
-                    .small()
+                button("add-texture")
                     .label("Add texture…")
                     .on_click(cx.listener(|this, _, window, cx| this.import_texture(window, cx))),
             )
@@ -269,8 +259,7 @@ impl Workspace {
             return section
                 .child(hint("Have a drawing of your home? Put it underneath and trace it.", cx))
                 .child(
-                    Button::new("plan-image")
-                        .small()
+                    button("plan-image")
                         .label("Add image…")
                         .on_click(cx.listener(|this, _, window, cx| this.import_plan(window, cx))),
                 );
@@ -279,7 +268,7 @@ impl Workspace {
             div()
                 .flex()
                 .gap(space::S)
-                .child(Button::new("scale").small().label("Set scale").on_click(cx.listener(
+                .child(button("scale").label("Set scale").on_click(cx.listener(
                     |this, _, window, cx| {
                         this.show_plan();
                         window.focus(&this.focus, cx);
@@ -287,7 +276,7 @@ impl Workspace {
                         cx.notify();
                     },
                 )))
-                .child(Button::new("no-plan-image").small().label("Remove").on_click(cx.listener(
+                .child(button("no-plan-image").label("Remove").on_click(cx.listener(
                     |this, _, _, cx| {
                         let floor = Some(this.editor.floor);
                         this.run(Command::SetUnderlay { floor, underlay: None }, cx);

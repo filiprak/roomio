@@ -161,9 +161,26 @@ pub enum Action {
         #[arg(long, default_value_t = 1)]
         steps: usize,
     },
+    /// Show or change the settings of the app, which apply to every project
+    ///
+    /// Without options, prints the current settings. Units belong to a project:
+    /// see `roomio set --units`.
+    Settings {
+        #[arg(long)]
+        theme: Option<Theme>,
+        /// Snap to the grid while drawing and dragging
+        #[arg(long)]
+        grid: Option<bool>,
+    },
     /// Name, list and restore versions
     #[command(subcommand)]
     Version(VersionAction),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Theme {
+    Light,
+    Dark,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

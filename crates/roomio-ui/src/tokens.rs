@@ -26,9 +26,9 @@ pub mod text {
 pub mod chrome {
     use super::*;
     pub const PANEL_WIDTH: Pixels = px(272.0);
-    pub const CONTROL: Pixels = px(28.0);
+    pub const CONTROL: Pixels = px(32.0);
     pub const TOOL: Pixels = px(36.0);
-    pub const BAR: Pixels = px(44.0);
+    pub const BAR: Pixels = px(48.0);
     pub const STATUS: Pixels = px(28.0);
     pub const RADIUS: Pixels = px(6.0);
 }
@@ -125,7 +125,9 @@ pub fn set_dark(dark: bool, cx: &mut App) {
     cx.set_global(p);
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| {
-        t.font_size = text::BODY;
+        // `gpui-component` sizes everything from this and writes its controls at
+        // 0.875 of it, which has to come out as our body size.
+        t.font_size = text::BODY / 0.875;
         t.radius = chrome::RADIUS;
         t.radius_lg = px(10.0);
         let c = &mut t.colors;

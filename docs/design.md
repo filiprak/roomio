@@ -10,6 +10,8 @@ and tape-measure yellow for the one thing you are holding.
 - **Three type sizes**: label 12, body 13, title 15. Hierarchy comes from weight
   and colour first.
 - **4 px rhythm** through `space::*`; control heights through `chrome::*`.
+- **Controls are 32 px high** (`chrome::CONTROL`). Make them with `roomio_ui::button` and
+  `roomio_ui::input`, not with `gpui-component` directly.
 - **Words**: buttons say what happens ("Save version"), hints say what to do
   next ("Click to place the first corner").
 - Generic controls come from `gpui-component`; `set_dark` maps our palette on

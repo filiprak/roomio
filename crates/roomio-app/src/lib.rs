@@ -7,6 +7,7 @@ mod imports;
 mod inspector;
 mod plan;
 mod recent;
+mod settings;
 mod viewport;
 pub mod workspace;
 

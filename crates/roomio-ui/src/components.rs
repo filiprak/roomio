@@ -3,14 +3,30 @@
 
 use crate::{chrome, palette, space, text};
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
-use gpui_component::{Icon, IconNamed, Sizable, tooltip::Tooltip};
+use gpui_component::{
+    Icon, IconNamed, Sizable,
+    button::Button,
+    input::{Input, InputState},
+    tooltip::Tooltip,
+};
 use std::rc::Rc;
 
 type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A button of the height all controls share.
+pub fn button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).h(chrome::CONTROL).px(space::M)
+}
+
+/// A text field of the height all controls share.
+pub fn input(state: &Entity<InputState>) -> Input {
+    // `Input::h` is something else: it only works on fields with several lines.
+    Styled::h(Input::new(state), chrome::CONTROL)
+}
 
 /// A square icon button that can be held down, for tool palettes and toolbars.
 #[derive(IntoElement)]
