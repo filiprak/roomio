@@ -1,0 +1,6 @@
+//! Roomio's 3D engine. It knows nothing about windows: a scene and a camera go
+//! in, a [`Frame`] of pixels comes out, for the app and the CLI alike.
+
+mod gpu;
+
+pub use gpu::{Frame, Gpu, OUTPUT_FORMAT, Target};

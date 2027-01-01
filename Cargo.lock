@@ -5202,12 +5202,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "roomio-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "image",
+ "roomio-render",
+ "roomio-ui",
+ "wgpu",
+]
+
+[[package]]
 name = "roomio-core"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.30",
+]
+
+[[package]]
+name = "roomio-render"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pollster 0.4.0",
+ "wgpu",
 ]
 
 [[package]]
