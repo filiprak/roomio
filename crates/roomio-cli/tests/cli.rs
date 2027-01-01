@@ -189,6 +189,12 @@ fn renders_a_picture() {
         let darker =
             image.pixels().zip(lined.pixels()).filter(|(a, b)| a.0[1].saturating_sub(b.0[1]) > 40);
         assert!(darker.count() > 100, "there are lines along the edges");
+
+        let realistic = ["render", "@", out, "--size", "320x200", "--realistic", "--samples", "4"];
+        home.ok(&[&realistic, view].concat());
+        let traced = image::open(out).unwrap().into_rgb8();
+        assert_eq!(traced.dimensions(), (320, 200));
+        assert!(traced != image, "light is followed");
     }
 }
 
@@ -205,9 +211,14 @@ fn remembers_settings() {
         assert!(out.status.success());
         serde_json::from_slice(&out.stdout).unwrap()
     };
-    assert_eq!(run(&[]), serde_json::json!({ "theme": "light", "grid": true, "outlines": false }));
+    let fresh = serde_json::json!(
+        { "theme": "light", "grid": true, "outlines": false, "realistic": false });
+    assert_eq!(run(&[]), fresh);
     run(&["--theme", "dark"]);
     run(&["--grid", "false"]);
     run(&["--outlines", "true"]);
-    assert_eq!(run(&[]), serde_json::json!({ "theme": "dark", "grid": false, "outlines": true }));
+    run(&["--realistic", "true"]);
+    let changed = serde_json::json!(
+        { "theme": "dark", "grid": false, "outlines": true, "realistic": true });
+    assert_eq!(run(&[]), changed);
 }

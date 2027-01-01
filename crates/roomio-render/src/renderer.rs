@@ -1,8 +1,9 @@
 //! The real-time renderer: one shadow map for the sun, a lit pass with
 //! multisampling, then tone mapping into a [`Frame`].
 
+use crate::develop::{Develop, Exposure};
 use crate::outline::{self, LineVertex};
-use crate::{Camera, Frame, Gpu, OUTPUT_FORMAT, Target};
+use crate::{Camera, Frame, Gpu, Target};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -126,9 +127,8 @@ pub struct Renderer {
     backdrop: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
-    develop: wgpu::RenderPipeline,
+    develop: Develop,
     globals: wgpu::Buffer,
-    exposure: wgpu::Buffer,
     scene_layout: wgpu::BindGroupLayout,
     shadow_bind: wgpu::BindGroup,
     shadow_view: wgpu::TextureView,
@@ -150,18 +150,13 @@ impl Renderer {
     pub fn on(gpu: Gpu) -> Result<Self> {
         let d = &gpu.device;
         let shader = d.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-        let develop_shader = d.create_shader_module(wgpu::include_wgsl!("develop.wgsl"));
 
-        let buffer = |label, size| {
-            d.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let globals = buffer("globals", size_of::<Globals>() as u64);
-        let exposure = buffer("exposure", 16);
+        let globals = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
@@ -205,8 +200,6 @@ impl Renderer {
         let float = |filterable| texture(wgpu::TextureSampleType::Float { filterable });
         let picture_layout =
             layout("picture", &[entry(0, fragment, float(true)), entry(1, fragment, filtering)]);
-        let develop_layout =
-            layout("develop", &[entry(0, fragment, float(false)), entry(1, fragment, uniform)]);
 
         let pipeline_layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
             d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -314,28 +307,6 @@ impl Renderer {
             depth(false, GreaterEqual, DEPTH),
             SAMPLES,
         );
-        let develop = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("develop"),
-            layout: Some(&pipeline_layout(&[Some(&develop_layout)])),
-            vertex: wgpu::VertexState {
-                module: &develop_shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &develop_shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(OUTPUT_FORMAT.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
         let shadow_view = texture_view(d, "shadow", SHADOW_SIZE, SHADOW_SIZE, SHADOW, 1);
         let shadow_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -372,9 +343,8 @@ impl Renderer {
             backdrop,
             shadow,
             line,
-            develop,
+            develop: Develop::new(d),
             globals,
-            exposure,
             scene_layout,
             shadow_bind,
             shadow_view,
@@ -462,8 +432,6 @@ impl Renderer {
                 ..globals(scene, camera, view_proj, o)
             }),
         );
-        let exposure = Vec4::splat(2f32.powf(o.exposure));
-        queue.write_buffer(&self.exposure, 0, bytemuck::bytes_of(&exposure));
 
         let mut encoder = d.create_command_encoder(&Default::default());
         let draw = |pass: &mut wgpu::RenderPass, range: std::ops::Range<u32>, pictures: bool| {
@@ -524,21 +492,9 @@ impl Renderer {
                 }
             }
         }
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("develop"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &targets.output.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Default::default(),
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.develop);
-            pass.set_bind_group(0, &targets.develop, &[]);
-            pass.draw(0..3, 0..1);
-        }
+        let exposure = Exposure { stops: o.exposure, adapt: false, glow: false };
+        let output = &targets.output.view;
+        self.develop.run(queue, &mut encoder, &targets.develop, output, exposure);
         targets.output.finish(&self.gpu, encoder)
     }
 
@@ -656,17 +612,7 @@ impl Renderer {
         }
         let d = &self.gpu.device;
         let resolved = texture_view(d, "resolved", width, height, LIGHT, 1);
-        let develop = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("develop"),
-            layout: &self.develop.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&resolved),
-                },
-                wgpu::BindGroupEntry { binding: 1, resource: self.exposure.as_entire_binding() },
-            ],
-        });
+        let develop = self.develop.bind(d, &resolved);
         self.targets = Some(Targets {
             output: Target::new(&self.gpu, width, height),
             light: texture_view(d, "light", width, height, LIGHT, SAMPLES),
@@ -721,22 +667,36 @@ fn depth_attachment(
     }
 }
 
+/// Light outside for a height of the sun from -1 to 1.
+pub(crate) struct Daylight {
+    day: f32,
+    pub sun_color: Vec3,
+    pub sky: Vec3,
+    pub ground: Vec3,
+}
+
+/// The lower the sun, the weaker and redder it gets; below the horizon the sky
+/// only keeps a trace of light.
+pub(crate) fn daylight(height: f32) -> Daylight {
+    let day = smoothstep(-0.12, 0.25, height);
+    let warm = smoothstep(0.0, 0.5, height);
+    Daylight {
+        day,
+        sun_color: Vec3::new(1.0, 0.72 + 0.22 * warm, 0.45 + 0.42 * warm)
+            * 3.6
+            * smoothstep(-0.02, 0.2, height),
+        sky: Vec3::new(0.02, 0.03, 0.06).lerp(Vec3::new(0.62, 0.70, 0.80), day),
+        ground: Vec3::new(0.02, 0.02, 0.025).lerp(Vec3::new(0.46, 0.44, 0.41), day),
+    }
+}
+
 fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, o: &Options) -> Globals {
     let sun = scene.sun_direction();
     let (center, radius) = (scene.center(), scene.radius() * 1.05);
     let up = if sun.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
     let shadow = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.0, 4.0 * radius)
         * Mat4::look_at_rh(center + sun * 2.0 * radius, center, up);
-    // The lower the sun, the weaker and redder it gets; below the horizon the
-    // sky only keeps a trace of light.
-    let height = sun.y;
-    let day = smoothstep(-0.12, 0.25, height);
-    let warm = smoothstep(0.0, 0.5, height);
-    let sun_color = Vec3::new(1.0, 0.72 + 0.22 * warm, 0.45 + 0.42 * warm)
-        * 3.6
-        * smoothstep(-0.02, 0.2, height);
-    let sky = Vec3::new(0.02, 0.03, 0.06).lerp(Vec3::new(0.62, 0.70, 0.80), day);
-    let ground = Vec3::new(0.02, 0.02, 0.025).lerp(Vec3::new(0.46, 0.44, 0.41), day);
+    let Daylight { day, sun_color, sky, ground } = daylight(sun.y);
     // Indoors, light has bounced off walls and floor and lost the blue of the sky.
     let level = 0.04 + 0.96 * day;
     let (above, below) = if o.roof {

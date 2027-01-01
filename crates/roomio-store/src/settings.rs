@@ -21,11 +21,13 @@ pub struct Settings {
     pub grid: bool,
     /// The 3D view has lines along the edges of everything.
     pub outlines: bool,
+    /// The 3D view follows the light as it bounces while nothing moves.
+    pub realistic: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: Theme::Light, grid: true, outlines: false }
+        Self { theme: Theme::Light, grid: true, outlines: false, realistic: false }
     }
 }
 
@@ -105,14 +107,11 @@ mod tests {
         file.update(|s| s.grid = false).unwrap();
         assert_eq!(
             file.load().unwrap(),
-            Settings { theme: Theme::Dark, grid: false, outlines: false }
+            Settings { theme: Theme::Dark, grid: false, ..Default::default() }
         );
 
         std::fs::write(file.path(), r#"{"theme":"dark","later":1}"#).unwrap();
-        assert_eq!(
-            file.load().unwrap(),
-            Settings { theme: Theme::Dark, grid: true, outlines: false }
-        );
+        assert_eq!(file.load().unwrap(), Settings { theme: Theme::Dark, ..Default::default() });
 
         std::fs::write(file.path(), "{").unwrap();
         assert!(matches!(file.load(), Err(SettingsError::Damaged(..))));

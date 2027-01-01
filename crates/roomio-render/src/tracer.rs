@@ -1,0 +1,630 @@
+//! The realistic renderer: follows light through the scene and gets better the
+//! longer it runs. Needs no ray tracing hardware.
+
+use crate::bvh;
+use crate::develop::{Develop, Exposure};
+use crate::renderer::{Daylight, Options, daylight};
+use crate::{Camera, Frame, Gpu, Target};
+use anyhow::{Result, ensure};
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat3, Vec2, Vec3, Vec4};
+use roomio_core::solid::Role;
+use roomio_io::{Draw, Kind, Scene};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use wgpu::util::DeviceExt;
+
+/// Work is handed to the GPU in pieces of about this length, so that the
+/// desktop, which shares it, keeps running smoothly.
+const PIECE: Duration = Duration::from_millis(12);
+/// Rounds of smoothing, each reaching twice as far. Odd, so that the result
+/// ends up where `finish` looks for it.
+const ROUNDS: usize = 5;
+const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct View {
+    eye: Vec4,
+    right: Vec4,
+    up: Vec4,
+    forward: Vec4,
+    sun: Vec4,
+    sun_color: Vec4,
+    sky: Vec4,
+    ground: Vec4,
+    backdrop: Vec4,
+    size: [u32; 4],
+    counts: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Triangle {
+    a: [f32; 3],
+    material: u32,
+    b: [f32; 3],
+    kind: u32,
+    c: [f32; 3],
+    _pad: u32,
+}
+
+const SOLID: u32 = 0;
+const CUTOUT: u32 = 1;
+const CLEAR: u32 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Look {
+    normals: [u32; 3],
+    uvs: [[f32; 2]; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Material {
+    color: Vec4,
+    emissive: Vec4,
+    params: Vec4,
+    picture: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Window {
+    corner: Vec4,
+    u: Vec4,
+    v: Vec4,
+    normal: Vec4,
+}
+
+/// A scene as the shader wants it.
+struct Model {
+    nodes: Vec<bvh::Node>,
+    triangles: Vec<Triangle>,
+    looks: Vec<Look>,
+    materials: Vec<Material>,
+    texels: Vec<u32>,
+    windows: Vec<Window>,
+}
+
+struct GpuModel {
+    scene: Arc<Scene>,
+    roof: bool,
+    /// Without selection, which changes more often than the rest.
+    materials: Vec<Material>,
+    material_buffer: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    windows: u32,
+}
+
+struct Targets {
+    output: Target,
+    sums: wgpu::BindGroup,
+    rounds: Vec<wgpu::BindGroup>,
+    develop: wgpu::BindGroup,
+}
+
+pub struct Tracer {
+    gpu: Gpu,
+    trace: wgpu::ComputePipeline,
+    prepare: wgpu::ComputePipeline,
+    smooth: wgpu::ComputePipeline,
+    finish: wgpu::ComputePipeline,
+    develop: Develop,
+    view: wgpu::Buffer,
+    spacings: Vec<wgpu::Buffer>,
+    model_layout: wgpu::BindGroupLayout,
+    sums_layout: wgpu::BindGroupLayout,
+    round_layout: wgpu::BindGroupLayout,
+    model: Option<GpuModel>,
+    targets: Option<Targets>,
+    /// What the samples so far are of.
+    subject: Option<(Camera, Options)>,
+    samples: u32,
+    /// Rows of the picture that take about one [`PIECE`].
+    rows: u32,
+}
+
+impl Tracer {
+    pub fn on(gpu: Gpu) -> Self {
+        let d = &gpu.device;
+        let source = |own: &str| [include_str!("view.wgsl"), own].concat();
+        let shader = |label, own| {
+            d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source(own).into()),
+            })
+        };
+        let trace_shader = shader("trace", include_str!("trace.wgsl"));
+        let denoise_shader = shader("denoise", include_str!("denoise.wgsl"));
+
+        let layout = |label, types: &[wgpu::BindingType]| {
+            let entries: Vec<_> = (0..)
+                .zip(types)
+                .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: *ty,
+                    count: None,
+                })
+                .collect();
+            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &entries,
+            })
+        };
+        let buffer = |ty| wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let uniform = buffer(wgpu::BufferBindingType::Uniform);
+        let read = buffer(wgpu::BufferBindingType::Storage { read_only: true });
+        let write = buffer(wgpu::BufferBindingType::Storage { read_only: false });
+        let picture = wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format: LIGHT,
+            view_dimension: wgpu::TextureViewDimension::D2,
+        };
+        let model_layout = layout("model", &[uniform, read, read, read, read, read, read]);
+        let sums_layout = layout("sums", &[write; 3]);
+        let round_layout = layout("round", &[write, write, uniform, picture]);
+        let pipeline = |module, entry, groups: &[Option<&wgpu::BindGroupLayout>]| {
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: groups,
+                immediate_size: 0,
+            });
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&layout),
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let (model, sums) = (Some(&model_layout), Some(&sums_layout));
+        let all = [model, sums, Some(&round_layout)];
+        let view = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("view"),
+            size: size_of::<View>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let spacings = (0..=ROUNDS)
+            .map(|i| {
+                let spacing = [(1u32 << i) >> 1, 0, 0, 0];
+                d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("spacing"),
+                    contents: bytemuck::bytes_of(&spacing),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                })
+            })
+            .collect();
+        Self {
+            trace: pipeline(&trace_shader, "main", &[model, sums]),
+            prepare: pipeline(&denoise_shader, "prepare", &all),
+            smooth: pipeline(&denoise_shader, "smooth_out", &all),
+            finish: pipeline(&denoise_shader, "finish", &all),
+            develop: Develop::new(d),
+            view,
+            spacings,
+            model_layout,
+            sums_layout,
+            round_layout,
+            model: None,
+            targets: None,
+            subject: None,
+            samples: 0,
+            rows: 64,
+            gpu,
+        }
+    }
+
+    /// Adds samples until there are `enough` or `time` is up, but at least one
+    /// if any are missing. Starts over when something changed since the last
+    /// call. Returns how many there are.
+    pub fn refine(
+        &mut self,
+        scene: &Arc<Scene>,
+        camera: &Camera,
+        o: &Options,
+        enough: u32,
+        time: Duration,
+    ) -> Result<u32> {
+        let same_model =
+            self.model.as_ref().is_some_and(|m| Arc::ptr_eq(&m.scene, scene) && m.roof == o.roof);
+        if !same_model {
+            self.model = None; // makes room for the next one
+            self.model = Some(self.upload(scene, o.roof)?);
+        }
+        let subject = (*camera, o.clone());
+        if !same_model || self.subject.as_ref() != Some(&subject) {
+            self.resize(o.width, o.height)?;
+            self.select(o);
+            self.subject = Some(subject);
+            self.samples = 0;
+        }
+        let start = Instant::now();
+        while self.samples < enough {
+            self.sample()?;
+            self.samples += 1;
+            if start.elapsed() >= time {
+                break;
+            }
+        }
+        Ok(self.samples)
+    }
+
+    /// One more sample for every pixel.
+    fn sample(&mut self) -> Result<()> {
+        let targets = self.targets.as_ref().expect("made by refine");
+        let model = self.model.as_ref().expect("made by refine");
+        let (width, height) = (targets.output.width, targets.output.height);
+        let mut row = 0;
+        while row < height {
+            let rows = self.rows.min(height - row);
+            self.write_view(row, self.samples);
+            let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&self.trace);
+                pass.set_bind_group(0, &model.bind, &[]);
+                pass.set_bind_group(1, &targets.sums, &[]);
+                pass.dispatch_workgroups(width.div_ceil(8), rows.div_ceil(8), 1);
+            }
+            let start = Instant::now();
+            self.gpu.queue.submit([encoder.finish()]);
+            self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+            row += rows;
+            if rows == self.rows {
+                let fit = PIECE.as_secs_f32() / start.elapsed().as_secs_f32().max(1e-5);
+                let next = self.rows as f32 * fit.clamp(0.5, 2.0);
+                self.rows = (next as u32).next_multiple_of(8).clamp(8, 8192);
+            }
+        }
+        Ok(())
+    }
+
+    /// The picture as it is now, with the remaining noise smoothed out.
+    pub fn picture(&self) -> Result<Frame> {
+        let (Some(targets), Some(model), Some((_, o))) =
+            (&self.targets, &self.model, &self.subject)
+        else {
+            anyhow::bail!("nothing was traced yet");
+        };
+        self.write_view(0, self.samples.max(1));
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &model.bind, &[]);
+            pass.set_bind_group(1, &targets.sums, &[]);
+            let (x, y) = (targets.output.width.div_ceil(8), targets.output.height.div_ceil(8));
+            let smooth = std::iter::repeat_n(&self.smooth, ROUNDS);
+            let steps = std::iter::once(&self.prepare).chain(smooth);
+            for (pipeline, round) in steps.zip(&targets.rounds) {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(2, round, &[]);
+                pass.dispatch_workgroups(x, y, 1);
+            }
+            pass.set_pipeline(&self.finish);
+            // The last round wrote what this one reads.
+            pass.set_bind_group(2, &targets.rounds[0], &[]);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        let exposure = Exposure { stops: o.exposure, adapt: o.roof, glow: true };
+        let output = &targets.output.view;
+        self.develop.run(&self.gpu.queue, &mut encoder, &targets.develop, output, exposure);
+        targets.output.finish(&self.gpu, encoder)
+    }
+
+    fn write_view(&self, row: u32, sample: u32) {
+        let (Some((camera, o)), Some(targets), Some(model)) =
+            (&self.subject, &self.targets, &self.model)
+        else {
+            return;
+        };
+        let (width, height) = (targets.output.width, targets.output.height);
+        let t = (camera.fov / 2.0).tan();
+        let (right, forward) = (camera.right(), camera.forward());
+        let sun = model.scene.sun_direction();
+        let Daylight { sun_color, sky, ground, .. } = daylight(sun.y);
+        let view = View {
+            eye: camera.eye.extend(1.0),
+            right: (right * t * width as f32 / height as f32).extend(0.0),
+            up: (right.cross(forward) * t).extend(0.0),
+            forward: forward.extend(0.0),
+            sun: sun.extend(0.0),
+            sun_color: sun_color.extend(0.0),
+            sky: sky.extend(0.0),
+            ground: ground.extend(0.0),
+            backdrop: Vec3::from(o.backdrop).extend(o.sky as u32 as f32),
+            size: [width, height, row, sample],
+            counts: [model.windows, 0, 0, 0],
+        };
+        self.gpu.queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&view));
+    }
+
+    /// Marks the selected object.
+    fn select(&self, o: &Options) {
+        let Some(model) = &self.model else { return };
+        let draws = visible(&model.scene, o.roof);
+        let marked: Vec<Material> = draws
+            .zip(&model.materials)
+            .map(|(draw, m)| {
+                let selected = o.highlight == Some(draw.object);
+                Material { emissive: m.emissive.with_w(selected as u32 as f32), ..*m }
+            })
+            .collect();
+        let bytes = bytemuck::cast_slice(&marked);
+        self.gpu.queue.write_buffer(&model.material_buffer, 0, bytes);
+    }
+
+    fn upload(&self, scene: &Arc<Scene>, roof: bool) -> Result<GpuModel> {
+        let model = Model::new(scene, roof);
+        let limit = self.gpu.device.limits().max_storage_buffer_binding_size;
+        let buffer = |label, contents: &[u8], usage| {
+            let fits = contents.len() as u64 <= limit;
+            ensure!(fits, "this home has too much detail for a realistic picture on this computer");
+            // A buffer cannot be empty.
+            let contents = if contents.is_empty() { &[0; 256] } else { contents };
+            Ok(self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage: usage | wgpu::BufferUsages::STORAGE,
+            }))
+        };
+        let none = wgpu::BufferUsages::empty();
+        let material_buffer = buffer(
+            "materials",
+            bytemuck::cast_slice(&model.materials),
+            wgpu::BufferUsages::COPY_DST,
+        )?;
+        let bind = bind(
+            &self.gpu.device,
+            &self.model_layout,
+            &[
+                self.view.as_entire_binding(),
+                buffer("nodes", bytemuck::cast_slice(&model.nodes), none)?.as_entire_binding(),
+                buffer("triangles", bytemuck::cast_slice(&model.triangles), none)?
+                    .as_entire_binding(),
+                buffer("looks", bytemuck::cast_slice(&model.looks), none)?.as_entire_binding(),
+                material_buffer.as_entire_binding(),
+                buffer("texels", bytemuck::cast_slice(&model.texels), none)?.as_entire_binding(),
+                buffer("windows", bytemuck::cast_slice(&model.windows), none)?.as_entire_binding(),
+            ],
+        );
+        Ok(GpuModel {
+            scene: scene.clone(),
+            roof,
+            windows: model.windows.len() as u32,
+            materials: model.materials,
+            material_buffer,
+            bind,
+        })
+    }
+
+    fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        let d = &self.gpu.device;
+        let limits = d.limits();
+        let max = limits.max_texture_dimension_2d;
+        let (width, height) = (width.clamp(1, max), height.clamp(1, max));
+        let same = |t: &Targets| (t.output.width, t.output.height) == (width, height);
+        if self.targets.as_ref().is_some_and(same) {
+            return Ok(());
+        }
+        let size = width as u64 * height as u64 * 16;
+        ensure!(
+            size <= limits.max_storage_buffer_binding_size,
+            "{width} × {height} is too large for a realistic picture on this computer"
+        );
+        let buffer = |label| {
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        };
+        let light = d
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("light"),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: LIGHT,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default());
+        let sums = [buffer("light sum"), buffer("color sum"), buffer("shape")];
+        let (a, b) = (buffer("smooth a"), buffer("smooth b"));
+        // Round 0 only writes, to b; the others take turns.
+        let rounds = self.spacings.iter().enumerate().map(|(i, spacing)| {
+            let (before, after) = if i % 2 == 0 { (&a, &b) } else { (&b, &a) };
+            let resources = [
+                before.as_entire_binding(),
+                after.as_entire_binding(),
+                spacing.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&light),
+            ];
+            bind(d, &self.round_layout, &resources)
+        });
+        self.targets = Some(Targets {
+            output: Target::new(&self.gpu, width, height),
+            sums: bind(d, &self.sums_layout, &sums.each_ref().map(|b| b.as_entire_binding())),
+            rounds: rounds.collect(),
+            develop: self.develop.bind(d, &light),
+        });
+        Ok(())
+    }
+}
+
+fn bind(
+    d: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    resources: &[wgpu::BindingResource],
+) -> wgpu::BindGroup {
+    let entries: Vec<_> = (0..)
+        .zip(resources)
+        .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource: resource.clone() })
+        .collect();
+    d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
+}
+
+fn visible(scene: &Scene, roof: bool) -> impl Iterator<Item = &Draw> {
+    scene.draws.iter().filter(move |x| roof || x.kind != Kind::Shell(Role::Ceiling))
+}
+
+impl Model {
+    fn new(scene: &Scene, roof: bool) -> Self {
+        let mut materials = Vec::new();
+        let mut texels: Vec<u32> = Vec::new();
+        let mut windows = Vec::new();
+        // Where each picture starts, and whether it has holes.
+        let mut pictures: HashMap<*const roomio_io::Picture, (u32, bool)> = HashMap::new();
+        let (mut corners, mut triangles, mut looks) = (Vec::new(), Vec::new(), Vec::new());
+        for draw in visible(scene, roof) {
+            let s = &draw.surface;
+            let mut picture = [0; 4];
+            let mut holes = false;
+            if let Some(p) = &s.picture {
+                let (start, has_holes) = *pictures.entry(Arc::as_ptr(p)).or_insert_with(|| {
+                    let start = texels.len() as u32;
+                    let all = p.rgba.as_chunks::<4>().0;
+                    texels.extend(all.iter().map(|c| u32::from_le_bytes(*c)));
+                    (start, all.iter().any(|c| c[3] < 102))
+                });
+                (picture, holes) = ([start, p.width, p.height, 0], has_holes);
+            }
+            let kind = match holes {
+                _ if s.alpha < 1.0 => CLEAR,
+                true => CUTOUT,
+                false => SOLID,
+            };
+            let material = materials.len() as u32;
+            materials.push(Material {
+                color: Vec3::from(s.color).extend(s.alpha),
+                emissive: Vec3::from(s.emissive).extend(0.0),
+                params: Vec4::new(s.roughness, s.metallic, 1.0 / s.tile.max(1e-4), 0.0),
+                picture,
+            });
+            let mesh = &draw.mesh;
+            let turn = Mat3::from_mat4(draw.transform.inverse().transpose());
+            let first = corners.len();
+            for t in mesh.indices.as_chunks::<3>().0 {
+                let t = t.map(|i| i as usize);
+                let [a, b, c] =
+                    t.map(|i| draw.transform.transform_point3(mesh.positions[i].into()));
+                if (b - a).cross(c - a).length_squared() < 1e-18 {
+                    continue; // too thin to be hit
+                }
+                corners.push([a, b, c]);
+                triangles.push(Triangle {
+                    a: a.into(),
+                    material,
+                    b: (b - a).into(),
+                    kind,
+                    c: (c - a).into(),
+                    _pad: 0,
+                });
+                looks.push(Look {
+                    normals: t.map(|i| pack_normal(turn * Vec3::from(mesh.normals[i]))),
+                    uvs: t.map(|i| mesh.uvs[i]),
+                });
+            }
+            // From above, light comes in everywhere.
+            if roof && draw.kind == Kind::Shell(Role::Glass) {
+                windows.extend(pane(&corners[first..]));
+            }
+        }
+        let (nodes, order) = bvh::build(&corners);
+        Self {
+            nodes,
+            triangles: order.iter().map(|i| triangles[*i as usize]).collect(),
+            looks: order.iter().map(|i| looks[*i as usize]).collect(),
+            materials,
+            texels,
+            windows,
+        }
+    }
+}
+
+/// The largest side of a box.
+fn pane(triangles: &[[Vec3; 3]]) -> Option<Window> {
+    let area = |t: &&[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length();
+    let t = triangles.iter().max_by(|a, b| area(a).total_cmp(&area(b)))?;
+    // The right angle is opposite the longest side.
+    let i = (0..3).max_by(|i, j| {
+        let side = |i: &usize| t[(i + 1) % 3].distance(t[(i + 2) % 3]);
+        side(i).total_cmp(&side(j))
+    })?;
+    let (corner, u, v) = (t[i], t[(i + 1) % 3] - t[i], t[(i + 2) % 3] - t[i]);
+    let normal = u.cross(v);
+    Some(Window {
+        corner: corner.extend(0.0),
+        u: u.extend(0.0),
+        v: v.extend(0.0),
+        normal: normal.normalize_or_zero().extend(normal.length()),
+    })
+}
+
+/// Two 16 bit numbers: the direction on an unfolded octahedron.
+fn pack_normal(n: Vec3) -> u32 {
+    let n = n / (n.x.abs() + n.y.abs() + n.z.abs()).max(1e-20);
+    let mut p = Vec2::new(n.x, n.y);
+    if n.z < 0.0 {
+        let sign = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
+        p = Vec2::new((1.0 - n.y.abs()) * sign(n.x), (1.0 - n.x.abs()) * sign(n.y));
+    }
+    let pack = |v: f32| (v * 32767.0).round() as i16 as u16 as u32;
+    pack(p.x) | pack(p.y) << 16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roomio_core::{Command, Project};
+    use roomio_io::Library;
+
+    /// Brightness of each third of a picture from left to right.
+    fn thirds(frame: &Frame) -> [f32; 3] {
+        let mut sums = [0.0; 3];
+        for (i, p) in frame.bgra.as_chunks::<4>().0.iter().enumerate() {
+            let x = i as u32 % frame.width;
+            sums[(x * 3 / frame.width) as usize] += p[1] as f32;
+        }
+        sums.map(|s| s * 3.0 / (frame.width * frame.height) as f32)
+    }
+
+    /// Aiming at windows only makes the picture less noisy, not brighter or
+    /// darker than waiting for light to find its way out.
+    #[test]
+    fn aiming_at_windows_does_not_change_the_light() {
+        let mut project = Project::new("Test");
+        let commands = include_str!("../../../examples/apartment.json");
+        project.apply(&serde_json::from_str::<Vec<Command>>(commands).unwrap()).unwrap();
+        let scene = Arc::new(Scene::build(&project, None, &mut Library::default(), &|_| None));
+        let camera = Camera::new(Vec3::new(5.5, 1.6, 4.0), Vec3::new(1.0, 1.0, 0.5), 1.0);
+        let o = Options { width: 96, height: 64, roof: true, sky: true, ..Default::default() };
+        let mut tracer = Tracer::on(Gpu::new().unwrap());
+        let mut look = |aim: bool| {
+            tracer.refine(&scene, &camera, &o, 0, Duration::ZERO).unwrap();
+            tracer.samples = 0;
+            if !aim {
+                tracer.model.as_mut().unwrap().windows = 0;
+            }
+            tracer.refine(&scene, &camera, &o, 3000, Duration::from_secs(20)).unwrap();
+            thirds(&tracer.picture().unwrap())
+        };
+        let (aimed, patient) = (look(true), look(false));
+        for (a, b) in aimed.iter().zip(patient) {
+            assert!((a - b).abs() < 4.0, "{aimed:?} {patient:?}");
+        }
+    }
+}

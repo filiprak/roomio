@@ -365,6 +365,7 @@ impl Workspace {
                 "t" => self.editor.turn_selection(),
                 "g" => self.change_settings(|s| s.grid = !s.grid, window, cx),
                 "e" => self.change_settings(|s| s.outlines = !s.outlines, window, cx),
+                "l" => self.change_settings(|s| s.realistic = !s.realistic, window, cx),
                 "0" => self.fit(),
                 "1" => self.set_show(Show::Plan),
                 "2" => self.set_show(Show::Both),

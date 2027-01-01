@@ -2,12 +2,21 @@
 
 use roomio_core::{Id, Project};
 use roomio_io::{Library, Scene};
-use roomio_render::{Camera, Frame, Gpu, Options, Orbit, Renderer};
+use roomio_render::{Camera, Frame, Gpu, Options, Orbit, Renderer, Tracer};
 use roomio_store::Store;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// How long nothing must change before light is followed. Starting sooner would
+/// make the view stutter while it is turned.
+const PAUSE: Duration = Duration::from_millis(200);
+/// Longest time that something new has to wait for the light.
+const TURN: Duration = Duration::from_millis(80);
+/// Light paths per pixel after which a picture is finished.
+const ENOUGH: u32 = 512;
 
 /// Everything that decides what a picture looks like.
 #[derive(Clone)]
@@ -18,6 +27,8 @@ pub struct Job {
     pub floor: Id,
     pub camera: Camera,
     pub options: Options,
+    /// Improve the picture with realistic light for as long as it is wanted.
+    pub realistic: bool,
 }
 
 impl PartialEq for Job {
@@ -25,6 +36,7 @@ impl PartialEq for Job {
         Arc::ptr_eq(&self.project, &o.project)
             && (self.floor, self.camera) == (o.floor, o.camera)
             && self.options == o.options
+            && self.realistic == o.realistic
     }
 }
 
@@ -78,7 +90,8 @@ impl Engine {
         let thread = std::thread::Builder::new()
             .name("3d".into())
             .spawn(move || {
-                let mut renderer = match gpu.and_then(Renderer::on) {
+                let opened = gpu.and_then(|gpu| Ok((gpu.clone(), Renderer::on(gpu)?)));
+                let (gpu, mut renderer) = match opened {
                     Ok(r) => r,
                     Err(e) => {
                         let _ = send.send_blocking(Err(format!("3D is not available: {e:#}")));
@@ -87,8 +100,21 @@ impl Engine {
                 };
                 let mut library = Library::default();
                 let mut built: Option<(Arc<Project>, Id, Arc<Scene>)> = None;
-                while let Some(task) = next(&shared) {
+                // Made when first needed: most of its cost is compiling shaders.
+                let mut tracer: Option<Tracer> = None;
+                let mut light: Option<Light> = None;
+                while let Some(task) = next(&shared, light.as_ref().map(Light::pause)) {
                     let job = match task {
+                        Task::Idle => {
+                            let Some(now) = light.take() else { continue };
+                            let tracer = tracer.get_or_insert_with(|| Tracer::on(gpu.clone()));
+                            let (picture, rest) = now.follow(tracer);
+                            light = rest;
+                            if picture.is_some_and(|p| send.send_blocking(p).is_err()) {
+                                return;
+                            }
+                            continue;
+                        }
                         Task::View(job) => job,
                         Task::Preview(p) => {
                             let Some(frame) = preview(&p, &mut renderer, &mut library) else {
@@ -114,6 +140,12 @@ impl Engine {
                             scene
                         }
                     };
+                    light = job.realistic.then(|| Light {
+                        scene: scene.clone(),
+                        camera: job.camera,
+                        options: job.options.clone(),
+                        shown: 0,
+                    });
                     let picture = renderer
                         .render(&scene, &job.camera, &job.options)
                         .map(|frame| Picture::View { frame, scene })
@@ -141,6 +173,43 @@ impl Engine {
 enum Task {
     View(Job),
     Preview(Preview),
+    /// Nothing came in for a while.
+    Idle,
+}
+
+/// A view whose light is still being followed.
+struct Light {
+    scene: Arc<Scene>,
+    camera: Camera,
+    options: Options,
+    /// Light paths per pixel in the last picture that was sent.
+    shown: u32,
+}
+
+impl Light {
+    fn pause(&self) -> Duration {
+        if self.shown == 0 { PAUSE } else { Duration::ZERO }
+    }
+
+    /// Works for a moment. Returns a picture if it got clearly better, and what
+    /// is left to do.
+    fn follow(mut self, tracer: &mut Tracer) -> (Option<Result<Picture, String>>, Option<Self>) {
+        let samples = match tracer.refine(&self.scene, &self.camera, &self.options, ENOUGH, TURN) {
+            Ok(samples) => samples,
+            Err(e) => return (Some(Err(format!("No realistic light: {e:#}"))), None),
+        };
+        // The first few are too noisy to look at.
+        let wanted = (self.shown + self.shown / 2).clamp(4, ENOUGH);
+        if samples < wanted {
+            return (None, Some(self));
+        }
+        self.shown = samples;
+        let picture = tracer
+            .picture()
+            .map(|frame| Picture::View { frame, scene: self.scene.clone() })
+            .map_err(|e| format!("3D stopped working: {e:#}"));
+        (Some(picture), (samples < ENOUGH).then_some(self))
+    }
 }
 
 fn preview(p: &Preview, renderer: &mut Renderer, library: &mut Library) -> Option<Frame> {
@@ -173,8 +242,10 @@ impl Drop for Engine {
     }
 }
 
-fn next((mailbox, bell): &(Mutex<Mailbox>, Condvar)) -> Option<Task> {
+/// Waits for something to do, or if there is a `pause`, not longer than that.
+fn next((mailbox, bell): &(Mutex<Mailbox>, Condvar), pause: Option<Duration>) -> Option<Task> {
     let mut m = mailbox.lock().unwrap();
+    let end = pause.map(|p| Instant::now() + p);
     loop {
         if m.closed {
             return None;
@@ -185,6 +256,10 @@ fn next((mailbox, bell): &(Mutex<Mailbox>, Condvar)) -> Option<Task> {
         if let Some(preview) = m.previews.pop_front() {
             return Some(Task::Preview(preview));
         }
-        m = bell.wait(m).unwrap();
+        m = match end.map(|end| end.saturating_duration_since(Instant::now())) {
+            None => bell.wait(m).unwrap(),
+            Some(Duration::ZERO) => return Some(Task::Idle),
+            Some(left) => bell.wait_timeout(m, left).unwrap().0,
+        };
     }
 }

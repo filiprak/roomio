@@ -18,7 +18,7 @@ struct SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = self.workspace.read(cx);
-        let Settings { theme, grid, outlines } = workspace.settings.clone();
+        let Settings { theme, grid, outlines, realistic } = workspace.settings.clone();
         let units = workspace.editor.project().units;
         let this = self.workspace.clone();
         let theme = Segmented::new("theme", ["Light", "Dark"], theme as usize).fill().on_select(
@@ -34,6 +34,10 @@ impl Render for SettingsView {
         let this = self.workspace.clone();
         let outlines = switch("outlines").checked(outlines).on_click(move |on, window, cx| {
             this.update(cx, |w, cx| w.change_settings(|s| s.outlines = *on, window, cx));
+        });
+        let this = self.workspace.clone();
+        let realistic = switch("realistic").checked(realistic).on_click(move |on, window, cx| {
+            this.update(cx, |w, cx| w.change_settings(|s| s.realistic = *on, window, cx));
         });
         let this = self.workspace.clone();
         let units = Segmented::new("units", ["Metric", "Imperial"], units as usize)
@@ -54,7 +58,8 @@ impl Render for SettingsView {
                 group("Program")
                     .child(field("Theme", theme, cx))
                     .child(field("Snap to grid", grid, cx))
-                    .child(field("3D outlines", outlines, cx)),
+                    .child(field("3D outlines", outlines, cx))
+                    .child(field("Realistic light", realistic, cx)),
             )
             .child(
                 group("This project")

@@ -148,6 +148,14 @@ pub enum Action {
         /// Draw lines along the edges of everything, to tell objects apart
         #[arg(long)]
         outlines: bool,
+        /// Follow the light as it bounces through the rooms; takes longer
+        #[arg(long, conflicts_with = "outlines")]
+        realistic: bool,
+        /// Light paths per pixel of a realistic picture; more take longer and
+        /// leave less noise
+        #[arg(long, default_value_t = 256, requires = "realistic",
+              value_parser = clap::value_parser!(u32).range(1..=65536))]
+        samples: u32,
         /// Show floors up to this one (id or name); all if left out
         #[arg(long)]
         floor: Option<String>,
@@ -177,6 +185,9 @@ pub enum Action {
         /// Draw lines along the edges of everything in the 3D view
         #[arg(long)]
         outlines: Option<bool>,
+        /// Follow the light as it bounces while the 3D view is still
+        #[arg(long)]
+        realistic: Option<bool>,
     },
     /// Name, list and restore versions
     #[command(subcommand)]

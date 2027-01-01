@@ -6,9 +6,11 @@ use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use roomio_core::{Id, Layout, Pt};
 use roomio_io::{Library, Scene};
-use roomio_render::{Camera, Options, Orbit, Renderer};
+use roomio_render::{Camera, Gpu, Options, Orbit, Renderer, Tracer};
 use roomio_store::Store;
 use serde_json::json;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub fn render(action: Action) -> Result<Output> {
     let Action::Render {
@@ -23,6 +25,8 @@ pub fn render(action: Action) -> Result<Output> {
         down,
         exposure,
         outlines,
+        realistic,
+        samples,
         floor,
     } = action
     else {
@@ -83,11 +87,24 @@ pub fn render(action: Action) -> Result<Output> {
         outlines: if outlines { (height as f32 / 600.0).max(1.25) } else { 0.0 },
         ..Default::default()
     };
-    let frame = Renderer::new()?.render(&scene, &camera, &options)?;
+    let gpu = Gpu::new()?;
+    let device = gpu.name.clone();
+    let start = Instant::now();
+    let frame = if realistic {
+        let mut tracer = Tracer::on(gpu);
+        tracer.refine(&Arc::new(scene), &camera, &options, samples, Duration::MAX)?;
+        tracer.picture()?
+    } else {
+        Renderer::on(gpu)?.render(&scene, &camera, &options)?
+    };
+    let seconds = start.elapsed().as_secs_f32();
     image::save_buffer(&output, &frame.to_rgba(), width, height, image::ColorType::Rgba8)
         .with_context(|| format!("cannot write {}", output.display()))?;
     say(
-        format!("Wrote {} ({width} × {height})", output.display()),
-        json!({ "file": output, "width": width, "height": height }),
+        format!("Wrote {} ({width} × {height}) in {seconds:.1} s on {device}", output.display()),
+        json!({
+            "file": output, "width": width, "height": height,
+            "seconds": seconds, "device": device,
+        }),
     )
 }

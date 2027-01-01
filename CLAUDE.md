@@ -35,12 +35,17 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 - GPUI can't embed GPU textures on Linux, so 3D frames are read back and painted
   as images. Keep rendering off the UI thread.
 
+- `Renderer` draws every frame while things move; `Tracer` follows light and refines a still
+  view. Anything visible has to be added to both. The tracer uses its own ray tree in compute
+  shaders, as many computers (and wgpu) have no dependable ray tracing hardware support.
+
 ## Commands
 
 ```sh
 cargo run -p roomio-app -- path/to/home.roomio
 cargo run -p roomio-cli -- --help
 cargo run -p roomio-cli -- render home.roomio out.png --room kitchen
+cargo run --release -p roomio-cli -- render home.roomio out.png --room kitchen --realistic
 cargo run -p roomio-io --example make_assets   # regenerate the bundled sofa, table and textures
 cargo run -p roomio-ui --example gallery --features testing
 cargo test --workspace

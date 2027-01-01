@@ -5777,6 +5777,7 @@ dependencies = [
  "pollster 0.4.0",
  "roomio-core",
  "roomio-io",
+ "serde_json",
  "wgpu",
 ]
 

@@ -82,7 +82,12 @@ pub fn settings(s: &Settings) -> String {
         Theme::Dark => "dark",
     };
     let on = |v| if v { "on" } else { "off" };
-    format!("Theme: {theme}\nSnap to grid: {}\n3D outlines: {}", on(s.grid), on(s.outlines))
+    format!(
+        "Theme: {theme}\nSnap to grid: {}\n3D outlines: {}\nRealistic light: {}",
+        on(s.grid),
+        on(s.outlines),
+        on(s.realistic),
+    )
 }
 
 pub fn models(list: &[&Model], u: UnitSystem) -> String {

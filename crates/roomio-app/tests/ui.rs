@@ -22,7 +22,7 @@ const OUTLINES_BUTTON: (f32, f32) = (850.0, 72.0);
 
 /// In the settings dialog.
 const DARK_BUTTON: (f32, f32) = (760.0, 178.0);
-const IMPERIAL_BUTTON: (f32, f32) = (760.0, 322.0);
+const IMPERIAL_BUTTON: (f32, f32) = (760.0, 349.0);
 
 struct App {
     off: Offscreen,
@@ -246,6 +246,32 @@ fn works_in_3d() {
 }
 
 #[test]
+fn light_gets_realistic_while_nothing_moves() {
+    let mut app = App::start(include_str!("../../../examples/apartment.json"));
+    app.keys("3");
+    let plain = app.settle();
+    app.keys("l");
+    assert!(app.settings().load().unwrap().realistic);
+    // `settle` could take the pause before the light starts for the end.
+    let wait = |app: &mut App, done: &dyn Fn(&RgbaImage) -> bool| {
+        (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            done(&app.off.screenshot().unwrap())
+        })
+    };
+    // Away from the button, which changes at once.
+    let middle = |i: &RgbaImage| {
+        let (w, h) = i.dimensions();
+        image::imageops::crop_imm(i, w / 4, h / 4, w / 2, h / 2).to_image()
+    };
+    let before = middle(&plain);
+    assert!(wait(&mut app, &|i| middle(i) != before), "light is followed");
+    app.shot("realistic");
+    app.keys("l");
+    assert!(wait(&mut app, &|i| middle(i) == before), "and can be switched off at any time");
+}
+
+#[test]
 fn outlines_can_be_switched_on_and_stay_on() {
     let mut app = App::start(include_str!("../../../examples/apartment.json"));
     app.keys("3");
@@ -332,7 +358,7 @@ fn settings_survive_a_restart() {
 
     // The keyboard is back with the plan.
     app.keys("g");
-    let saved = Settings { theme: Theme::Dark, grid: false, outlines: false };
+    let saved = Settings { theme: Theme::Dark, grid: false, ..Default::default() };
     assert_eq!(app.settings().load().unwrap(), saved);
 
     let mut app = app.restart();

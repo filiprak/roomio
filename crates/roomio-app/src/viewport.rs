@@ -169,6 +169,7 @@ impl Workspace {
                         Ok(Picture::View { frame, scene }) => {
                             this.viewport.image.set(frame, cx);
                             this.viewport.scene = Some(scene);
+                            this.viewport.problem = None;
                         }
                         Ok(Picture::Preview { asset, frame }) => {
                             let image = render_image(frame.width, frame.height, frame.bgra);
@@ -223,6 +224,7 @@ impl Workspace {
         let job = Job {
             project: project.clone(),
             file: self.editor.store.path().to_path_buf(),
+            realistic: self.settings.realistic,
             floor: floor_id,
             camera,
             options: Options {
@@ -446,6 +448,13 @@ impl Workspace {
                 window.focus(&this.focus, cx);
                 this.change_settings(|s| s.outlines = !s.outlines, window, cx);
             }));
+        let realistic = ToolButton::new("realistic", IconName::Sun, "Realistic light")
+            .shortcut("L")
+            .active(self.settings.realistic)
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.change_settings(|s| s.realistic = !s.realistic, window, cx);
+            }));
         let floating = || div().occlude().rounded(roomio_ui::chrome::RADIUS).bg(p.surface);
         div()
             .id("model")
@@ -505,6 +514,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(space::S)
+                    .child(floating().child(realistic))
                     .child(floating().child(outlines))
                     .child(floating().child(cameras)),
             )
