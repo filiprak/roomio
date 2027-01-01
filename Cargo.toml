@@ -9,6 +9,8 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+roomio-core = { path = "crates/roomio-core" }
+roomio-store = { path = "crates/roomio-store" }
 roomio-render = { path = "crates/roomio-render" }
 roomio-ui = { path = "crates/roomio-ui" }
 

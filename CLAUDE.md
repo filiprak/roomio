@@ -7,8 +7,8 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 
 | Crate | Role | Must not depend on |
 |---|---|---|
-| `roomio-core` | Plan model, geometry, room detection, units, commands, undo | UI, GPU, disk |
-| `roomio-store` | `.roomio` SQLite file: autosave, history, versions, assets | UI, GPU |
+| `roomio-core` | Plan model, geometry, room detection, units, commands | UI, GPU, disk |
+| `roomio-store` | `.roomio` SQLite file: autosave, undo history, versions, assets | UI, GPU |
 | `roomio-io` | Model/texture import, exports | UI, GPU |
 | `roomio-render` | wgpu engine, windowless; scene in, pixels out | UI |
 | `roomio-ui` | Design tokens, icons, components, gallery | domain crates |
@@ -23,6 +23,8 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 - Lengths are `f64` millimetres, angles are degrees in the model. Plan axes: x right, y down.
   3D axes: metres, y up, plan (x, y) maps to (x, z).
 - Convert units only at the edges, through `UnitSystem`. Metric is the default.
+- The app and the CLI may have the same file open. `Store::apply` always works on
+  the newest revision; the app polls `Store::refresh` for outside changes.
 - Rooms are derived from walls, never drawn or stored as geometry.
 - Colours, spacing and type come from `roomio-ui` tokens, never literals in the app.
 - GPUI can't embed GPU textures on Linux, so 3D frames are read back and painted
