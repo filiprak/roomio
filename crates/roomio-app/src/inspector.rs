@@ -216,6 +216,9 @@ impl Workspace {
             flip_hinge: None,
             flip_side: None,
             closed: None,
+            frame: None,
+            leaf: None,
+            strip: None,
         };
         let item = |name, size, rotation, elevation| Command::UpdateItem {
             id,
@@ -482,9 +485,55 @@ impl Workspace {
             flip_hinge: None,
             flip_side: None,
             closed: Some(closed),
+            frame: None,
+            leaf: None,
+            strip: None,
         };
         self.run(command, cx);
         true
+    }
+
+    /// Materials of a door or window.
+    fn finish_sections(&self, o: &roomio_core::Opening, cx: &mut Context<Self>) -> Vec<Section> {
+        let id = o.id;
+        let change = move |part: usize, key: String| {
+            let pick = |i| (part == i).then(|| key.clone());
+            Command::UpdateOpening {
+                id,
+                wall: None,
+                offset: None,
+                width: None,
+                height: None,
+                sill: None,
+                flip_hinge: None,
+                flip_side: None,
+                closed: None,
+                frame: pick(0),
+                leaf: pick(1),
+                strip: pick(2),
+            }
+        };
+        let standard = roomio_core::Opening::FINISH.to_string();
+        let frame = ("Frame", "frame", 0, o.frame.as_ref().or(Some(&standard)));
+        let leaf = ("Door leaf", "leaf", 1, o.leaf.as_ref().or(Some(&standard)));
+        let strip = ("Strip beside the handle", "strip", 2, o.strip.as_ref());
+        let parts = match o.kind {
+            OpeningKind::Door => vec![leaf, frame, strip],
+            OpeningKind::Window => vec![frame],
+            OpeningKind::Opening => vec![],
+        };
+        let sections = parts.into_iter().map(|(title, key, part, now)| {
+            let pick = Self::picker(cx, move |key| change(part, key));
+            Section::new(title).child(self.swatches(key, now, pick, cx)).when(
+                part == 2 && now.is_some(),
+                |s| {
+                    s.child(button("no-strip").label("Remove strip").on_click(
+                        cx.listener(move |this, _, _, cx| this.run(change(2, String::new()), cx)),
+                    ))
+                },
+            )
+        });
+        sections.collect()
     }
 
     fn opening_panel(&self, o: roomio_core::Opening, cx: &mut Context<Self>) -> AnyElement {
@@ -503,6 +552,9 @@ impl Workspace {
             flip_hinge: hinge.then_some(!o.flip_hinge),
             flip_side: side.then_some(!o.flip_side),
             closed: None,
+            frame: None,
+            leaf: None,
+            strip: None,
         };
         let swing = if o.closed { "Open door" } else { "Close door" };
         div()
@@ -531,6 +583,7 @@ impl Workspace {
                         )
                     }),
             )
+            .children(self.finish_sections(&o, cx))
             .child(self.delete_section(format!("Delete {}", title.to_lowercase()), cx))
             .into_any_element()
     }

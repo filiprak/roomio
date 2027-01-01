@@ -39,7 +39,6 @@ pub struct Part {
     pub mesh: Mesh,
 }
 
-const FRAME: &str = "lacquer-white";
 const HANDLE: &str = "black-metal";
 
 type V3 = [f64; 3];
@@ -79,6 +78,20 @@ impl Mesh {
 
     /// Adds a box given its centre, three perpendicular unit axes and half sizes.
     fn cuboid(&mut self, center: V3, axes: [V3; 3], half: V3) {
+        self.cuboid_with(center, axes, half, |p, j, k| {
+            [dot(sub(p, center), axes[j]), dot(sub(p, center), axes[k])]
+        });
+    }
+
+    /// The same with texture coordinates from a point and the two axes that
+    /// its face lies along.
+    fn cuboid_with(
+        &mut self,
+        center: V3,
+        axes: [V3; 3],
+        half: V3,
+        uv: impl Fn(V3, usize, usize) -> [f64; 2],
+    ) {
         let at = |s: [f64; 3]| {
             let mut p = center;
             for (axis, (h, s)) in axes.iter().zip(half.iter().zip(s)) {
@@ -94,8 +107,7 @@ impl Mesh {
                     (s[i], s[j], s[k]) = (side, u, v);
                     at(s)
                 });
-                let uv = |p: V3| [dot(sub(p, center), axes[j]), dot(sub(p, center), axes[k])];
-                self.face(&corners, axes[i].map(|v| v * side), uv);
+                self.face(&corners, axes[i].map(|v| v * side), |p| uv(p, j, k));
             }
         }
     }
@@ -280,6 +292,7 @@ fn opening(b: &mut Builder, o: &Opening, wall: &Wall, threshold: &str) {
         (lift(middle + dir * along, low + up), [w / 2.0, h / 2.0, d / 2.0])
     };
     let (w, h) = (o.width, o.height);
+    let finish = o.frame.as_deref().unwrap_or(Opening::FINISH);
     match o.kind {
         OpeningKind::Opening => {}
         OpeningKind::Window => {
@@ -297,16 +310,16 @@ fn opening(b: &mut Builder, o: &Opening, wall: &Wall, threshold: &str) {
                 let x = -w / 2.0 + w * i as f64 / sashes as f64;
                 bars.push(bar(x, h / 2.0, BAR, h, depth * 0.9));
             }
-            let frame = b.part(o.id, Role::Joinery, FRAME);
+            let frame = b.part(o.id, Role::Joinery, finish);
             bars.into_iter().for_each(|(c, half)| frame.cuboid(c, axes, half));
             let (c, half) = bar(0.0, h / 2.0, w - BAR, h - BAR, 6.0);
-            b.part(o.id, Role::Glass, FRAME).cuboid(c, axes, half);
+            b.part(o.id, Role::Glass, Opening::FINISH).cuboid(c, axes, half);
         }
         OpeningKind::Door => {
-            const BAR: f64 = 50.0;
+            const BAR: f64 = 65.0;
             let depth = wall.thickness + 24.0;
             let side = (w - BAR) / 2.0;
-            let frame = b.part(o.id, Role::Joinery, FRAME);
+            let frame = b.part(o.id, Role::Joinery, finish);
             for (c, half) in [
                 bar(-side, h / 2.0, BAR, h, depth),
                 bar(side, h / 2.0, BAR, h, depth),
@@ -316,6 +329,14 @@ fn opening(b: &mut Builder, o: &Opening, wall: &Wall, threshold: &str) {
             }
             let (hinge, along) = if o.flip_hinge { (q, -dir) } else { (p, dir) };
             let out = if o.flip_side { -n } else { n };
+            let tall = h > 1300.0;
+            if tall {
+                let metal = b.part(o.id, Role::Joinery, HANDLE);
+                let on_frame = hinge + along * (BAR - 10.0) + out * (depth / 2.0 + 6.0);
+                for up in [0.15, 0.59, 0.85] {
+                    metal.cuboid(lift(on_frame, h * up), axes, [8.0, 33.0, 8.0]);
+                }
+            }
             // An open leaf turns about the face of the wall; a closed one lies
             // within the depth of the frame.
             let (angle, depth) = if o.closed { (0f64, -10.0) } else { (82.0, 0.0) };
@@ -326,12 +347,35 @@ fn opening(b: &mut Builder, o: &Opening, wall: &Wall, threshold: &str) {
             let (lw, lh) = (w - 2.0 * BAR, h - BAR - 8.0);
             let axes = [flat(leaf), [0.0, 1.0, 0.0], flat(across)];
             let at = |x: f64, up: f64, off: f64| lift(hinge + leaf * x + across * off, up);
-            frame.cuboid(at(lw / 2.0, 8.0 + lh / 2.0, 0.0), axes, [lw / 2.0, lh / 2.0, 20.0]);
-            if h > 1300.0 {
+            // The texture starts at the top of the edge with the handle.
+            let uv = |p: V3, _, _| {
+                let from = pt(p[0], p[2]) - hinge;
+                [lw - from.dot(leaf) + from.dot(across), 8.0 + lh - p[1]]
+            };
+            let middle = at(lw / 2.0, 8.0 + lh / 2.0, 0.0);
+            let half = [lw / 2.0, lh / 2.0, 20.0];
+            let wood = o.leaf.as_deref().unwrap_or(Opening::FINISH);
+            b.part(o.id, Role::Joinery, wood).cuboid_with(middle, axes, half, uv);
+            if let Some(strip) = &o.strip {
+                // Let into the leaf, and a hair thicker so that it shows.
+                let middle = at(lw * 0.765, 8.0 + lh / 2.0, 0.0);
+                let half = [lw * 0.035, lh / 2.0 + 0.5, 20.8];
+                b.part(o.id, Role::Joinery, strip).cuboid(middle, axes, half);
+            }
+            if tall {
                 let handle = b.part(o.id, Role::Joinery, HANDLE);
+                let x = lw - 64.0;
                 for side in [-1.0, 1.0] {
-                    handle.cuboid(at(lw - 60.0, 1030.0, side * 38.0), axes, [9.0, 9.0, 20.0]);
-                    handle.cuboid(at(lw - 110.0, 1030.0, side * 56.0), axes, [60.0, 9.0, 8.0]);
+                    // Square plates for the lever and the lock.
+                    for up in [1060.0, 982.0] {
+                        handle.cuboid(at(x, up, side * 24.0), axes, [28.0, 28.0, 4.0]);
+                    }
+                    handle.cuboid(at(x, 1060.0, side * 42.0), axes, [9.0, 9.0, 16.0]);
+                    handle.cuboid(at(x - 46.0, 1060.0, side * 58.0), axes, [60.0, 8.0, 7.0]);
+                }
+                let lock = b.part(o.id, Role::Joinery, "steel");
+                for side in [-1.0, 1.0] {
+                    lock.cuboid(at(x, 982.0, side * 28.0), axes, [3.0, 9.0, 0.8]);
                 }
             }
         }
@@ -419,6 +463,27 @@ mod tests {
             p.floors[0].openings[0].flip_side = side;
             assert!(reach(&p) < 0.25);
         }
+    }
+
+    #[test]
+    fn doors_are_made_of_the_chosen_materials() {
+        let mut p = home();
+        let id = p.floors[0].openings[0].id;
+        let set = serde_json::json!({
+            "op": "update_opening", "id": id, "leaf": "oak", "strip": "steel", "frame": "concrete",
+        });
+        p.apply(&[serde_json::from_value(set).unwrap()]).unwrap();
+        let f = &p.floors[0];
+        let parts = floor_parts(&p, f, &Layout::of(f));
+        let of_door = parts.iter().filter(|x| x.object == id && x.role == Role::Joinery);
+        let used: Vec<&str> = of_door.clone().map(|x| x.material.as_str()).collect();
+        assert_eq!(used, ["concrete", "oak", "steel"]);
+        of_door.for_each(|x| check_winding(&x.mesh));
+        // The texture is laid over the leaf from its corner.
+        let mut joinery = parts.iter().filter(|x| x.object == id && x.role == Role::Joinery);
+        let leaf = joinery.find(|x| x.material == "oak").unwrap();
+        let widest = leaf.mesh.uvs.iter().map(|uv| uv[0]).fold(0.0, f32::max);
+        assert!((widest - 0.89).abs() < 1e-3, "{widest}");
     }
 
     #[test]

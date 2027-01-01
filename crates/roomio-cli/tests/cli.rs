@@ -72,6 +72,11 @@ fn builds_and_furnishes_an_apartment() {
     assert_eq!(h.floor()["openings"][0]["closed"], true);
     h.ok(&["set-opening", "@", &door, "--closed", "false"]);
     assert_eq!(h.floor()["openings"][0]["closed"], false);
+    h.ok(&["set-opening", "@", &door, "--leaf", "oak", "--strip", "black-metal"]);
+    h.ok(&["set-opening", "@", &door, "--frame", "steel", "--strip", ""]);
+    let made = h.floor()["openings"][0].clone();
+    assert_eq!((&made["leaf"], &made["frame"]), (&"oak".into(), &"steel".into()));
+    assert!(made["strip"].is_null());
     h.ok(&["window", "@", "--wall", &top, "--width", "1.5m"]);
     let item = h.ok(&["item", "add", "@", "sofa", "--at", "2m,1m", "--rotate", "-90"]);
     assert_eq!(item["created"][0]["kind"], "item");

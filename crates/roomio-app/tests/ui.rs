@@ -30,6 +30,7 @@ const SWITCH_BUTTON: (f32, f32) = (1060.0, 700.0);
 /// Above the table in the kitchen.
 const PENDANT: (f32, f32) = (421.0, 306.0);
 const FURNITURE_TOOL: (f32, f32) = (22.0, 350.0);
+const DOOR_LEAF: (f32, f32) = (1034.0, 454.0);
 const LAMP_MODEL: (f32, f32) = (150.0, 600.0);
 
 /// The door in the top wall, and where to close it.
@@ -595,4 +596,16 @@ fn part_of_a_floor_gets_another_surface() {
     assert_eq!(patches.len(), 1);
     app.settle();
     app.shot("patch");
+}
+
+#[test]
+fn doors_get_other_materials() {
+    let mut app = App::start(include_str!("../../../examples/apartment.json"));
+    app.click(227.0, 426.0);
+    app.shot("door-panel");
+    // The first swatch of the leaf.
+    app.click(DOOR_LEAF.0, DOOR_LEAF.1);
+    let made = app.saved().floors[0].openings.iter().filter_map(|o| o.leaf.clone()).next();
+    app.shot("door-oak");
+    assert_eq!(made.as_deref(), Some("oak"));
 }

@@ -87,6 +87,15 @@ pub enum Action {
         /// Doors: shut it, or open it again with `false`
         #[arg(long)]
         closed: Option<bool>,
+        /// Material of the frame; "" is the standard one again
+        #[arg(long)]
+        frame: Option<String>,
+        /// Doors: material of the leaf; "" is the standard one again
+        #[arg(long)]
+        leaf: Option<String>,
+        /// Doors: material of an upright strip beside the handle; "" removes it
+        #[arg(long)]
+        strip: Option<String>,
     },
     /// Place and change furniture
     #[command(subcommand)]

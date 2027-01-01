@@ -203,21 +203,33 @@ fn run(action: Action) -> Result<Output> {
         Action::Door(args) => opening(args, OpeningKind::Door),
         Action::Window(args) => opening(args, OpeningKind::Window),
         Action::Opening(args) => opening(args, OpeningKind::Opening),
-        Action::SetOpening { file, id, wall, size, flip_hinge, flip_side, closed } => {
-            edit(&file, |r| {
-                Ok(Command::UpdateOpening {
-                    id,
-                    wall,
-                    offset: r.maybe(&size.offset)?,
-                    width: r.maybe(&size.width)?,
-                    height: r.maybe(&size.height)?,
-                    sill: r.maybe(&size.sill)?,
-                    flip_hinge,
-                    flip_side,
-                    closed,
-                })
+        Action::SetOpening {
+            file,
+            id,
+            wall,
+            size,
+            flip_hinge,
+            flip_side,
+            closed,
+            frame,
+            leaf,
+            strip,
+        } => edit(&file, |r| {
+            Ok(Command::UpdateOpening {
+                id,
+                wall,
+                offset: r.maybe(&size.offset)?,
+                width: r.maybe(&size.width)?,
+                height: r.maybe(&size.height)?,
+                sill: r.maybe(&size.sill)?,
+                flip_hinge,
+                flip_side,
+                closed,
+                frame,
+                leaf,
+                strip,
             })
-        }
+        }),
         Action::Item(ItemAction::Add { file, model, at, look, floor }) => edit(&file, |r| {
             Ok(Command::AddItem {
                 floor: r.floor(&floor)?,

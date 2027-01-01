@@ -526,6 +526,9 @@ impl Editor {
                     flip_hinge: None,
                     flip_side: None,
                     closed: None,
+                    frame: None,
+                    leaf: None,
+                    strip: None,
                 }
             }
             Drag::Wall { id } => {

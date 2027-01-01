@@ -171,6 +171,15 @@ pub enum Command {
         /// Doors only: shuts the door, or opens it with `false`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         closed: Option<bool>,
+        /// Material of the frame; "" is the standard one again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<String>,
+        /// Doors only: material of the leaf; "" is the standard one again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leaf: Option<String>,
+        /// Doors only: material of a strip beside the handle; "" removes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strip: Option<String>,
     },
     AddItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -577,6 +586,9 @@ impl Project {
                     flip_hinge: false,
                     flip_side: false,
                     closed: false,
+                    frame: None,
+                    leaf: None,
+                    strip: None,
                 };
                 self.floors[f].check_opening(&opening)?;
                 self.floors[f].openings.push(opening);
@@ -592,7 +604,13 @@ impl Project {
                 flip_hinge,
                 flip_side,
                 closed,
+                frame,
+                leaf,
+                strip,
             } => {
+                let frame = self.changed_material(frame)?;
+                let leaf = self.changed_material(leaf)?;
+                let strip = self.changed_material(strip)?;
                 let (f, o) = self
                     .find("door or window", id, |f| f.openings.iter().position(|o| o.id == id))?;
                 let mut opening = self.floors[f].openings[o].clone();
@@ -615,6 +633,15 @@ impl Project {
                     return invalid("only doors can be closed and opened");
                 }
                 set(&mut opening.closed, closed);
+                if (leaf.is_some() || strip.is_some()) && opening.kind != OpeningKind::Door {
+                    return invalid("only doors have a leaf and a strip");
+                }
+                if frame.is_some() && opening.kind == OpeningKind::Opening {
+                    return invalid("an empty opening has no frame");
+                }
+                set(&mut opening.frame, frame);
+                set(&mut opening.leaf, leaf);
+                set(&mut opening.strip, strip);
                 self.floors[f].check_opening(&opening)?;
                 self.floors[f].openings[o] = opening;
             }
@@ -643,10 +670,7 @@ impl Project {
             }
             UpdateItem { id, at, rotation, size, elevation, name, material, light } => {
                 let (f, i) = self.find("item", id, |f| f.items.iter().position(|i| i.id == id))?;
-                let material = match material {
-                    Some(m) if m.is_empty() => Some(None),
-                    m => self.checked_material(m)?.map(Some),
-                };
+                let material = self.changed_material(material)?;
                 let item = &mut self.floors[f].items[i];
                 set(&mut item.at, at.map(point).transpose()?);
                 set(
@@ -727,7 +751,11 @@ impl Project {
                 };
                 let used = self.facade == key
                     || self.floors.iter().any(|f| {
+                        let made = |o: &Opening| {
+                            [&o.frame, &o.leaf, &o.strip].contains(&&Some(key.clone()))
+                        };
                         f.items.iter().any(|i| i.material.as_ref() == Some(&key))
+                            || f.openings.iter().any(made)
                             || f.rooms.iter().any(|r| {
                                 [&r.floor_material, &r.wall_material, &r.ceiling_material]
                                     .contains(&&key)
@@ -965,6 +993,14 @@ impl Project {
             !geom::intersection(&[(s.outline.clone(), s.holes.clone())], &outline).is_empty()
         });
         if inside { Ok(outline) } else { invalid("the floor patch lies outside its room") }
+    }
+
+    /// A change of a material that may also be left to the default, which is "".
+    fn changed_material(&self, key: Option<String>) -> Result<Option<Option<String>>> {
+        match key {
+            Some(key) if key.is_empty() => Ok(Some(None)),
+            key => Ok(self.checked_material(key)?.map(Some)),
+        }
     }
 
     fn checked_material(&self, key: Option<String>) -> Result<Option<String>> {
@@ -1300,6 +1336,9 @@ mod tests {
             flip_hinge: None,
             flip_side: None,
             closed: None,
+            frame: None,
+            leaf: None,
+            strip: None,
         };
         let (wide, tall) = (update(Some(5000.), None), update(None, Some(3000.)));
         assert!(p.apply(&[wide]).is_err());
@@ -1337,6 +1376,9 @@ mod tests {
             flip_hinge: None,
             flip_side: None,
             closed: Some(closed),
+            frame: None,
+            leaf: None,
+            strip: None,
         };
         assert!(!p.floors[0].openings[0].closed, "new doors stand open");
         p.apply(&[close(ids[0], true)]).unwrap();

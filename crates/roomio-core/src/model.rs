@@ -111,6 +111,20 @@ pub struct Opening {
     /// Doors: the leaf is shut. They stand open unless told otherwise.
     #[serde(default)]
     pub closed: bool,
+    /// Material of the frame of a door or window, white lacquer if not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    /// Doors: material of the leaf, white lacquer if not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf: Option<String>,
+    /// Doors: material of an upright strip beside the handle, if there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip: Option<String>,
+}
+
+impl Opening {
+    /// What doors and windows are made of unless told otherwise.
+    pub const FINISH: &str = "lacquer-white";
 }
 
 /// What the user decided about a room. Its shape is derived from the walls by
