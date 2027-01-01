@@ -1,9 +1,10 @@
 //! The right-hand panel: properties of whatever is selected.
 
+use crate::imports::material_picture;
 use crate::workspace::Workspace;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::{
@@ -13,9 +14,9 @@ use gpui_component::{
     notification::Notification,
     tooltip::Tooltip,
 };
-use roomio_core::{Command, Id, Material, Model, OpeningKind, Surroundings, Time};
+use roomio_core::{Command, Id, Material, Model, OpeningKind, Surroundings, Time, UnitSystem};
 use roomio_ui::{Section, Segmented, button, chrome, field, hint, input, palette, space};
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 type Pick = Rc<dyn Fn(&str, &mut App)>;
 
@@ -691,6 +692,7 @@ impl Workspace {
         cx: &App,
     ) -> gpui::Div {
         let p = palette(cx);
+        let units = self.editor.project().units;
         let materials: Vec<Material> = self.editor.project().all_materials().cloned().collect();
         let name = materials.iter().find(|m| Some(&m.key) == selected).map(|m| m.name.clone());
         div()
@@ -702,23 +704,61 @@ impl Workspace {
                     let chosen = Some(&m.key) == selected;
                     let on_pick = on_pick.clone();
                     let label: SharedString = m.name.clone().into();
+                    let (shown, texture) = (m.clone(), self.texture(&m));
                     div()
                         .id((id, i))
-                        .size(px(26.0))
+                        .size(chrome::SWATCH)
                         .rounded(chrome::RADIUS)
                         .border_1()
                         .border_color(p.line)
                         .when(chosen, |d| d.border_2().border_color(p.accent_line))
                         .cursor_pointer()
                         .overflow_hidden()
-                        .aria_label(label.clone())
-                        .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+                        .aria_label(label)
+                        .tooltip(move |w, cx| {
+                            let (m, texture) = (shown.clone(), texture.clone());
+                            Tooltip::element(move |_, cx| close_up(&m, texture.clone(), units, cx))
+                                .build(w, cx)
+                        })
                         .child(self.chip(&m))
                         .on_click(move |_, _, cx| on_pick(&m.key, cx))
                 }),
             ))
             .children(name.map(|n| hint(n, cx)))
     }
+}
+
+/// A material large enough to judge it, shown over the one pointed at.
+fn close_up(
+    m: &Material,
+    texture: Option<Arc<RenderImage>>,
+    units: UnitSystem,
+    cx: &App,
+) -> AnyElement {
+    let covers = texture.is_some().then(|| format!("{} wide", units.length(m.tile)));
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::XS)
+        .py(space::XS)
+        .child(
+            div()
+                .size(chrome::CLOSE_UP)
+                .rounded(chrome::RADIUS)
+                .overflow_hidden()
+                .border_1()
+                .border_color(palette(cx).line)
+                .child(material_picture(m, texture, 1.0)),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .gap(space::S)
+                .child(m.name.clone())
+                .children(covers.map(|c| hint(c, cx))),
+        )
+        .into_any_element()
 }
 
 fn set_light(id: Id, lumens: f64) -> Command {

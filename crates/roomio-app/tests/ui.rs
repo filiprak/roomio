@@ -26,7 +26,7 @@ const NIGHT_BUTTON: (f32, f32) = (1225.0, 710.0);
 
 /// The lamp in the living room, and where to switch it off.
 const LAMP: (f32, f32) = (106.0, 368.0);
-const SWITCH_BUTTON: (f32, f32) = (1060.0, 700.0);
+const SWITCH_BUTTON: (f32, f32) = (1060.0, 746.0);
 /// Above the table in the kitchen.
 const PENDANT: (f32, f32) = (421.0, 306.0);
 const FURNITURE_TOOL: (f32, f32) = (22.0, 350.0);
@@ -603,7 +603,15 @@ fn doors_get_other_materials() {
     let mut app = App::start(include_str!("../../../examples/apartment.json"));
     app.click(227.0, 426.0);
     app.shot("door-panel");
-    // The first swatch of the leaf.
+    // Pointing at the first swatch of the leaf shows it up close.
+    let before = app.settle();
+    let over = MouseMoveEvent { position: at(DOOR_LEAF.0, DOOR_LEAF.1), ..Default::default() };
+    app.off.input(over).unwrap();
+    app.off.cx.advance_clock(Duration::from_secs(1));
+    let after = app.settle();
+    app.shot("close-up");
+    let changed = before.pixels().zip(after.pixels()).filter(|(a, b)| a != b).count();
+    assert!(changed > 240 * 240, "{changed}");
     app.click(DOOR_LEAF.0, DOOR_LEAF.1);
     let made = app.saved().floors[0].openings.iter().filter_map(|o| o.leaf.clone()).next();
     app.shot("door-oak");

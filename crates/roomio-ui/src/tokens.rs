@@ -28,6 +28,10 @@ pub mod chrome {
     pub const PANEL_WIDTH: Pixels = px(272.0);
     pub const CONTROL: Pixels = px(32.0);
     pub const TOOL: Pixels = px(36.0);
+    /// A material to choose, five in a row of a panel.
+    pub const SWATCH: Pixels = px(44.0);
+    /// A material seen up close.
+    pub const CLOSE_UP: Pixels = px(240.0);
     pub const APP_ICON: Pixels = px(24.0);
     pub const BAR: Pixels = px(48.0);
     pub const STATUS: Pixels = px(28.0);

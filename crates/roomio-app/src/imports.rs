@@ -6,7 +6,7 @@ use crate::frame::render_image;
 use crate::workspace::Workspace;
 use gpui::{
     AnyElement, App, Context, IntoElement, ObjectFit, ParentElement, PathPromptOptions,
-    RenderImage, Styled, StyledImage, Window, div, img, px,
+    RenderImage, Styled, StyledImage, Window, div, img, px, relative,
 };
 use gpui_component::button::ButtonVariants;
 use roomio_core::{Command, Material, Project};
@@ -25,6 +25,20 @@ pub(crate) type Previews = HashMap<String, Option<Arc<RenderImage>>>;
 pub(crate) struct UnderlayImage {
     asset: String,
     image: Option<Arc<RenderImage>>,
+}
+
+/// A material filling its parent, with its texture enlarged `zoom` times.
+pub(crate) fn material_picture(
+    m: &Material,
+    texture: Option<Arc<RenderImage>>,
+    zoom: f32,
+) -> AnyElement {
+    if let Some(image) = texture {
+        let image = img(image).flex_none().size(relative(zoom)).object_fit(ObjectFit::Cover);
+        return div().size_full().overflow_hidden().child(image).into_any_element();
+    }
+    let [r, g, b] = roomio_core::parse_color(&m.color).unwrap_or([0.5; 3]);
+    div().size_full().rounded(px(4.0)).bg(gpui::Rgba { r, g, b, a: 1.0 }).into_any_element()
 }
 
 impl Workspace {
@@ -286,13 +300,15 @@ impl Workspace {
         )
     }
 
-    /// How a material looks, filling its parent.
+    /// How a material looks, filling its parent. Of a texture it is a part, as
+    /// all of it would be too small to make out.
     pub(crate) fn chip(&self, m: &Material) -> AnyElement {
-        if let Some(image) = m.texture.as_ref().and_then(|t| self.preview(t)) {
-            return image;
-        }
-        let [r, g, b] = roomio_core::parse_color(&m.color).unwrap_or([0.5; 3]);
-        div().size_full().rounded(px(4.0)).bg(gpui::Rgba { r, g, b, a: 1.0 }).into_any_element()
+        material_picture(m, self.texture(m), 3.0)
+    }
+
+    /// The picture of a material, if it has one and that is ready.
+    pub(crate) fn texture(&self, m: &Material) -> Option<Arc<RenderImage>> {
+        self.previews.get(m.texture.as_ref()?)?.clone()
     }
 
     pub(crate) fn clear_previews(&mut self, cx: &mut App) {

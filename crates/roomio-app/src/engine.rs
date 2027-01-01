@@ -247,7 +247,8 @@ impl Light {
 fn preview(p: &Preview, renderer: &mut Renderer, library: &mut Library) -> Option<Frame> {
     let fetch = |name: &str| Store::open(&p.file).ok()?.asset(name).ok();
     if !p.asset.ends_with(".glb") {
-        let small = library.picture(&p.asset, &fetch)?.thumbnail(64);
+        // Enough for a close-up on a screen with twice the pixels.
+        let small = library.picture(&p.asset, &fetch)?.thumbnail(480);
         let mut bgra = small.rgba;
         bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
         return Some(Frame { width: small.width, height: small.height, bgra });
