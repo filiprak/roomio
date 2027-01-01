@@ -1,0 +1,4 @@
+# GPUI 0.3 needs a standard library feature that Rust 1.99 does not have yet.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

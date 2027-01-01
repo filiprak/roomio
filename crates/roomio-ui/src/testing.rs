@@ -1,0 +1,46 @@
+//! Drives a real window offscreen: full layout, text and GPU painting, without
+//! touching the desktop.
+
+use gpui::{
+    AnyWindowHandle, App, Entity, HeadlessAppContext, Pixels, PlatformInput, Render, Size, Window,
+};
+use image::RgbaImage;
+use std::sync::Arc;
+
+pub struct Offscreen {
+    pub cx: HeadlessAppContext,
+    pub window: AnyWindowHandle,
+}
+
+impl Offscreen {
+    pub fn open<V: Render + 'static>(
+        size: Size<Pixels>,
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+    ) -> anyhow::Result<Self> {
+        let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("DejaVu Sans"));
+        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::Assets), || {
+            gpui_platform::current_headless_renderer()
+        });
+        cx.update(crate::init);
+        let window = cx.open_window(size, build)?.into();
+        cx.run_until_parked();
+        Ok(Self { cx, window })
+    }
+
+    /// Sends a mouse or key event, then lets everything it started finish.
+    pub fn input(&mut self, event: impl Into<PlatformInput>) -> anyhow::Result<()> {
+        let event = event.into();
+        self.cx.update_window(self.window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(event, cx);
+        })?;
+        self.cx.run_until_parked();
+        Ok(())
+    }
+
+    pub fn screenshot(&mut self) -> anyhow::Result<RgbaImage> {
+        self.cx.run_until_parked();
+        self.cx.update_window(self.window, |_, window, cx| window.draw(cx).clear(cx))?;
+        self.cx.capture_screenshot(self.window)
+    }
+}

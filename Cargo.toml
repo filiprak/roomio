@@ -5,13 +5,18 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
-roomio-core = { path = "crates/roomio-core" }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+gpui_renderer_wgpu = "=0.3.0"
+gpui-component = "1.2"
+gpui-kit-assets = "1.2"
 
 anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

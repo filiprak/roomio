@@ -33,7 +33,7 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 ```sh
 cargo run -p roomio-app -- path/to/home.roomio
 cargo run -p roomio-cli -- --help
-cargo run -p roomio-ui --example gallery
+cargo run -p roomio-ui --example gallery --features testing
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
