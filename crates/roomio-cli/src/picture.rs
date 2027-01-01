@@ -21,6 +21,7 @@ pub fn render(action: Action) -> Result<Output> {
         eye,
         toward,
         eye_height,
+        fov,
         direction,
         down,
         exposure,
@@ -50,25 +51,22 @@ pub fn render(action: Action) -> Result<Output> {
 
     let base = |id: Id| (project.floor_elevation(id) / 1000.0) as f32;
     let up = (read.length(&eye_height)? / 1e3) as f32;
+    let fov = (fov as f32).to_radians();
     let inside = match (&room, &eye) {
         (Some(room), _) => {
             let id = read.room(room)?;
             let floor = project.floors.iter().find(|f| f.room(id).is_some());
             let floor = floor.context("the room is gone")?;
             let layout = Layout::of(floor);
-            Some(Camera::in_room(
-                layout.room(id).context("the room is gone")?,
-                base(floor.id),
-                up,
-                &scene,
-            ))
+            let room = layout.room(id).context("the room is gone")?;
+            Some(Camera { fov, ..Camera::in_room(room, base(floor.id), up, &scene) })
         }
         (_, Some(eye)) => {
             let base = base(top.unwrap_or(project.floors[0].id));
             let at = |p: Pt, y: f32| Vec3::new((p.x / 1e3) as f32, base + y, (p.y / 1e3) as f32);
             let toward = read.point(toward.as_deref().unwrap_or_default())?;
             let (eye, toward) = (at(read.point(eye)?, up), at(toward, (up - 0.35).max(0.0)));
-            Some(Camera::new(eye, toward, Camera::INDOOR_FOV))
+            Some(Camera::new(eye, toward, fov))
         }
         _ => None,
     };

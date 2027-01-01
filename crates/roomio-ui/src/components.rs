@@ -12,6 +12,7 @@ use gpui_component::{
     button::Button,
     input::{Input, InputState},
     menu::PopupMenuItem,
+    slider::{Slider, SliderState},
     switch::Switch,
     tooltip::Tooltip,
 };
@@ -43,6 +44,11 @@ pub fn button(id: impl Into<ElementId>) -> Button {
 /// An on/off switch.
 pub fn switch(id: impl Into<ElementId>) -> Switch {
     Switch::new(id).cursor_pointer()
+}
+
+/// A bar with a knob, to choose a number by eye.
+pub fn slider(state: &Entity<SliderState>) -> Slider {
+    Slider::new(state).cursor_pointer()
 }
 
 /// A row of a dropdown menu.

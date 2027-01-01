@@ -103,7 +103,7 @@ impl Orbit {
 
 impl Camera {
     /// Wide enough for a room without bending it.
-    pub const INDOOR_FOV: f32 = 1.05;
+    pub const INDOOR_FOV: f32 = 60.0 * PI / 180.0;
     /// Stands in the corner of a room with the best view of it. `base` is the
     /// height of the floor and `up` that of the eyes above it, in metres.
     pub fn in_room(

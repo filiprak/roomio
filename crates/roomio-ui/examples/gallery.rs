@@ -2,10 +2,7 @@
 //! `gallery --shot out.png` renders it offscreen instead of opening a window.
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Root,
-    button::ButtonVariants,
-    input::InputState,
-    slider::{Slider, SliderState},
+    ActiveTheme, Root, button::ButtonVariants, input::InputState, slider::SliderState,
 };
 use roomio_ui::*;
 
@@ -124,7 +121,7 @@ impl Render for Gallery {
                     .child(
                         Section::new("Wall")
                             .child(field("Thickness", input(&self.width), cx))
-                            .child(field("Sun height", Slider::new(&self.sun), cx))
+                            .child(field("Sun height", slider(&self.sun), cx))
                             .child(field(
                                 "Load-bearing",
                                 switch("on").checked(self.on).on_click(cx.listener(

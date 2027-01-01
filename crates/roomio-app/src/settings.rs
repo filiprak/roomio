@@ -9,10 +9,11 @@ use gpui_component::{
     WindowExt,
     input::{InputEvent, InputState},
     notification::Notification,
+    slider::{SliderEvent, SliderState},
 };
 use roomio_core::{Command, UnitSystem};
 use roomio_store::{Settings, Theme};
-use roomio_ui::{Segmented, chrome, field, hint, input, space, switch, text};
+use roomio_ui::{Segmented, chrome, field, hint, input, slider, space, switch, text};
 
 /// Choices for the resolution of realistic light, in percent.
 const RESOLUTIONS: [u32; 4] = [25, 50, 75, 100];
@@ -22,7 +23,8 @@ struct SettingsView {
     eye_height: Entity<InputState>,
     /// The height last put into the input by us.
     shown: String,
-    _events: [Subscription; 2],
+    fov: Entity<SliderState>,
+    _events: [Subscription; 3],
 }
 
 impl SettingsView {
@@ -30,6 +32,7 @@ impl SettingsView {
         let eye_height = cx.new(|cx| InputState::new(window, cx));
         let changes = cx.observe_in(&workspace, window, |this, _, window, cx| {
             this.show_height(window, cx);
+            this.show_fov(window, cx);
             cx.notify();
         });
         let typed = cx.subscribe_in(&eye_height, window, |this, _, event, window, cx| {
@@ -37,7 +40,27 @@ impl SettingsView {
                 this.height_done(window, cx);
             }
         });
-        Self { workspace, eye_height, shown: String::new(), _events: [changes, typed] }
+        let (low, high) = Settings::FOVS.into_inner();
+        let fov = cx.new(|_| SliderState::new().min(low as f32).max(high as f32).step(1.0));
+        let slid = cx.subscribe_in(&fov, window, |this, _, event, window, cx| {
+            let SliderEvent::Change(value) = event else { return };
+            let fov = value.end().round() as u32;
+            this.workspace.update(cx, |w, cx| {
+                if w.settings.fov != fov {
+                    w.change_settings(|s| s.fov = fov, window, cx);
+                }
+            });
+        });
+        let _events = [changes, typed, slid];
+        Self { workspace, eye_height, shown: String::new(), fov, _events }
+    }
+
+    /// Brings the slider in line with the settings.
+    fn show_fov(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fov = self.workspace.read(cx).settings.fov as f32;
+        if self.fov.read(cx).value().end() != fov {
+            self.fov.update(cx, |s, cx| s.set_value(fov, window, cx));
+        }
     }
 
     /// Brings the text field in line with the settings and units.
@@ -78,7 +101,7 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = self.workspace.read(cx);
-        let Settings { theme, grid, outlines, realistic, light_resolution, .. } =
+        let Settings { theme, grid, outlines, realistic, light_resolution, fov, .. } =
             workspace.settings.clone();
         let units = workspace.editor.project().units;
         let this = self.workspace.clone();
@@ -124,6 +147,12 @@ impl Render for SettingsView {
                     w.report(window, cx);
                 });
             });
+        let fov_row = div()
+            .flex()
+            .items_center()
+            .gap(space::M)
+            .child(slider(&self.fov))
+            .child(div().flex_none().child(format!("{fov}°")));
         div()
             .flex()
             .flex_col()
@@ -142,7 +171,9 @@ impl Render for SettingsView {
                         ))
                     })
                     .child(field("Eye height", input(&self.eye_height), cx))
-                    .child(hint("When you start to walk in 3D. Q and E change it on the way.", cx)),
+                    .child(hint("When you start to walk in 3D. Q and E change it on the way.", cx))
+                    .child(field("Field of view", fov_row, cx))
+                    .child(hint("While walking in 3D. Wider shows more of a room.", cx)),
             )
             .child(
                 group("This project")
@@ -171,7 +202,10 @@ impl Workspace {
         let view = cx.new(|cx| SettingsView::new(workspace, window, cx));
         // The window's root may not be changed while this view is.
         window.defer(cx, move |window, cx| {
-            view.update(cx, |view, cx| view.show_height(window, cx));
+            view.update(cx, |view, cx| {
+                view.show_height(window, cx);
+                view.show_fov(window, cx);
+            });
             window.open_dialog(cx, move |dialog, _, _| {
                 // Enter is for the text field, there is nothing to confirm.
                 dialog.title("Settings").on_ok(|_, _, _| false).child(view.clone())

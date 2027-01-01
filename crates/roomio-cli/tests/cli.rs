@@ -276,6 +276,8 @@ fn looks_at_a_room_from_any_height() {
     let usual = picture(&[]);
     assert!(usual == picture(&["--eye-height", "160cm"]));
     assert!(usual != picture(&["--eye-height", "60cm"]));
+    assert!(usual == picture(&["--fov", "60"]));
+    assert!(usual != picture(&["--fov", "90"]));
 }
 
 #[test]
@@ -293,7 +295,7 @@ fn remembers_settings() {
     };
     let fresh = serde_json::json!(
         { "theme": "light", "grid": true, "outlines": false, "realistic": false,
-          "light_resolution": 100, "eye_height": 1600.0 });
+          "light_resolution": 100, "eye_height": 1600.0, "fov": 60 });
     assert_eq!(run(&[]), fresh);
     run(&["--theme", "dark"]);
     run(&["--grid", "false"]);
@@ -301,9 +303,10 @@ fn remembers_settings() {
     run(&["--realistic", "true"]);
     run(&["--light-resolution", "50"]);
     run(&["--eye-height", "1.2m"]);
+    run(&["--fov", "75"]);
     let changed = serde_json::json!(
         { "theme": "dark", "grid": false, "outlines": true, "realistic": true,
-          "light_resolution": 50, "eye_height": 1200.0 });
+          "light_resolution": 50, "eye_height": 1200.0, "fov": 75 });
     assert_eq!(run(&[]), changed);
     let high = Command::new(env!("CARGO_BIN_EXE_roomio"))
         .env("XDG_CONFIG_HOME", dir.path())

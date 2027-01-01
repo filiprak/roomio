@@ -290,9 +290,15 @@ fn run(action: Action) -> Result<Output> {
         Action::Render { .. } => picture::render(action),
         Action::Undo { file, steps } => step(&file, steps, "Undone", Store::undo),
         Action::Redo { file, steps } => step(&file, steps, "Redone", Store::redo),
-        Action::Settings { theme, grid, outlines, realistic, light_resolution, eye_height } => {
-            settings(theme, grid, outlines, realistic, light_resolution, eye_height)
-        }
+        Action::Settings {
+            theme,
+            grid,
+            outlines,
+            realistic,
+            light_resolution,
+            eye_height,
+            fov,
+        } => settings(theme, grid, outlines, realistic, light_resolution, eye_height, fov),
         Action::Version(action) => version(action),
     }
 }
@@ -304,6 +310,7 @@ fn settings(
     realistic: Option<bool>,
     light_resolution: Option<u32>,
     eye_height: Option<String>,
+    fov: Option<u32>,
 ) -> Result<Output> {
     // Settings belong to no project, so there are no units to go by.
     let eye_height = eye_height.map(|h| UnitSystem::Metric.parse_length(&h)).transpose()?;
@@ -312,7 +319,8 @@ fn settings(
     }
     let file = SettingsFile::user();
     let switches = [grid, outlines, realistic];
-    let untouched = theme.is_none() && light_resolution.is_none() && eye_height.is_none();
+    let numbers = [light_resolution, fov];
+    let untouched = theme.is_none() && eye_height.is_none() && numbers.iter().all(Option::is_none);
     let settings = if untouched && switches.iter().all(Option::is_none) {
         file.load()?
     } else {
@@ -328,6 +336,7 @@ fn settings(
             s.realistic = realistic.unwrap_or(s.realistic);
             s.light_resolution = light_resolution.unwrap_or(s.light_resolution);
             s.eye_height = eye_height.unwrap_or(s.eye_height);
+            s.fov = fov.unwrap_or(s.fov);
         })?
     };
     say(text::settings(&settings), serde_json::to_value(&settings)?)

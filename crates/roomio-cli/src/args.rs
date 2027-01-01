@@ -153,6 +153,11 @@ pub enum Action {
         /// Height of the camera above the floor, with --room or --eye
         #[arg(long, default_value = "1.6m")]
         eye_height: String,
+        /// Degrees from the top to the bottom of the picture, 30 to 100, with
+        /// --room or --eye; more shows more of a room
+        #[arg(long, default_value_t = 60,
+              value_parser = clap::value_parser!(u32).range(30..=100))]
+        fov: u32,
         /// From outside: direction to look in, degrees clockwise from the top of the plan
         #[arg(long, default_value_t = -30.0, allow_negative_numbers = true)]
         direction: f32,
@@ -216,6 +221,10 @@ pub enum Action {
         /// How high above the floor one starts to walk in 3D, 10cm to 3m
         #[arg(long)]
         eye_height: Option<String>,
+        /// Degrees from the top to the bottom of the 3D view while walking, 30
+        /// to 100; more shows more of a room
+        #[arg(long, value_parser = clap::value_parser!(u32).range(30..=100))]
+        fov: Option<u32>,
     },
     /// Name, list and restore versions
     #[command(subcommand)]

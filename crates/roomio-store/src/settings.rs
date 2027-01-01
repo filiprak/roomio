@@ -29,11 +29,15 @@ pub struct Settings {
     pub light_resolution: u32,
     /// How high above the floor one starts to walk in 3D, in millimetres.
     pub eye_height: f64,
+    /// Degrees from the top to the bottom of the 3D view while walking.
+    pub fov: u32,
 }
 
 impl Settings {
     /// Heights that make sense for [`Settings::eye_height`].
     pub const EYE_HEIGHTS: RangeInclusive<f64> = 100.0..=3000.0;
+    /// Angles that make sense for [`Settings::fov`]: wider ones bend the room.
+    pub const FOVS: RangeInclusive<u32> = 30..=100;
 }
 
 impl Default for Settings {
@@ -45,6 +49,7 @@ impl Default for Settings {
             realistic: false,
             light_resolution: 100,
             eye_height: 1600.0,
+            fov: 60,
         }
     }
 }

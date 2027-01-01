@@ -176,6 +176,7 @@ impl Workspace {
         if raised {
             self.stand_up();
         }
+        self.widen_view();
         cx.notify();
     }
 

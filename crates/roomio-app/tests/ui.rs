@@ -42,7 +42,10 @@ const DARK_BUTTON: (f32, f32) = (760.0, 178.0);
 /// There while realistic light is on.
 const QUARTER_BUTTON: (f32, f32) = (590.0, 312.0);
 const HEIGHT_FIELD: (f32, f32) = (680.0, 302.0);
-const IMPERIAL_BUTTON: (f32, f32) = (760.0, 416.0);
+/// The knob at 60 degrees, and where it is for 80.
+const FOV_KNOB: (f32, f32) = (654.0, 363.5);
+const FOV_WIDE: (f32, f32) = (732.5, 363.5);
+const IMPERIAL_BUTTON: (f32, f32) = (760.0, 474.0);
 
 struct App {
     off: Offscreen,
@@ -280,6 +283,12 @@ fn works_in_3d() {
     app.off.cx.advance_clock(Duration::from_secs(1));
     assert!(app.settle() != before, "a new height in the settings counts at once");
     app.shot("low");
+
+    let before = app.settle();
+    app.settings().update(|s| s.fov = 90).unwrap();
+    app.off.cx.advance_clock(Duration::from_secs(1));
+    assert!(app.settle() != before, "so does a new field of view");
+    app.shot("wide");
 }
 
 #[test]
@@ -531,6 +540,10 @@ fn settings_survive_a_restart() {
     app.settle();
     app.shot("settings-height");
     assert_eq!(app.settings().load().unwrap().eye_height, 1200.0);
+    app.drag(FOV_KNOB, FOV_WIDE);
+    app.settle();
+    app.shot("settings-fov");
+    assert_eq!(app.settings().load().unwrap().fov, 80);
     app.click(IMPERIAL_BUTTON.0, IMPERIAL_BUTTON.1);
     assert_eq!(app.saved().units, UnitSystem::Imperial);
     app.key("escape", Modifiers::default());
@@ -538,8 +551,13 @@ fn settings_survive_a_restart() {
 
     // The keyboard is back with the plan.
     app.keys("g");
-    let saved =
-        Settings { theme: Theme::Dark, grid: false, eye_height: 1200.0, ..Default::default() };
+    let saved = Settings {
+        theme: Theme::Dark,
+        grid: false,
+        eye_height: 1200.0,
+        fov: 80,
+        ..Default::default()
+    };
     assert_eq!(app.settings().load().unwrap(), saved);
 
     let mut app = app.restart();

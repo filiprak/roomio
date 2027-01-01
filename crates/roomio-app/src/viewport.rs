@@ -13,6 +13,7 @@ use gpui::{
 use roomio_core::{Id, Layout, Project, Pt, pt};
 use roomio_io::Scene;
 use roomio_render::{Camera, Options, Orbit};
+use roomio_store::Settings;
 use roomio_ui::{IconName, Segmented, ToolButton, hint, palette, space};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -302,10 +303,25 @@ impl Workspace {
         }
     }
 
+    /// The field of view in the settings, in radians.
+    fn fov(&self) -> f32 {
+        // Someone may have edited the file by hand.
+        let (low, high) = Settings::FOVS.into_inner();
+        (self.settings.fov.clamp(low, high) as f32).to_radians()
+    }
+
+    /// Gives someone who is walking the field of view in the settings.
+    pub(crate) fn widen_view(&mut self) {
+        let fov = self.fov();
+        if let Some(camera) = &mut self.viewport.walk {
+            camera.fov = fov;
+        }
+    }
+
     /// Switches between looking from outside and walking inside.
     fn set_walking(&mut self, walking: bool, cx: &mut Context<Self>) {
         self.viewport.held.clear();
-        let level = self.eye_level();
+        let (level, fov) = (self.eye_level(), self.fov());
         self.viewport.walk = walking.then(|| {
             let floor = self.editor.floor();
             let base = (self.editor.project().floor_elevation(floor.id) / 1000.0) as f32;
@@ -316,11 +332,13 @@ impl Workspace {
                 .and_then(|id| layout.room(id))
                 .or_else(|| layout.rooms.iter().max_by(|a, b| a.area.total_cmp(&b.area)));
             match (room, &self.viewport.scene) {
-                (Some(room), Some(scene)) => Camera::in_room(room, base, level - base, scene),
+                (Some(room), Some(scene)) => {
+                    Camera { fov, ..Camera::in_room(room, base, level - base, scene) }
+                }
                 _ => {
                     let target = self.viewport.orbit.map_or(Vec3::ZERO, |o| o.target);
                     let eye = Vec3::new(target.x, level, target.z);
-                    Camera::new(eye, eye + Vec3::NEG_Z, Camera::INDOOR_FOV)
+                    Camera::new(eye, eye + Vec3::NEG_Z, fov)
                 }
             }
         });
