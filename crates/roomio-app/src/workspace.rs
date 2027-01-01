@@ -3,6 +3,7 @@
 use crate::editor::{Editor, Tool};
 use crate::inspector::Fields;
 use crate::plan;
+use crate::viewport::Viewport;
 use gpui::{
     AnyElement, AppContext, Bounds, Context, CursorStyle, Entity, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -29,10 +30,22 @@ enum Panel {
     History,
 }
 
+/// What the middle of the window shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Show {
+    Plan,
+    Both,
+    Model,
+}
+
 pub struct Workspace {
     pub(crate) editor: Editor,
     pub(crate) focus: FocusHandle,
     pub(crate) fields: Fields,
+    pub(crate) viewport: Viewport,
+    /// The 3D view was used last, so the keyboard belongs to it.
+    pub(crate) in_3d: bool,
+    show: Show,
     panel: Panel,
     library: bool,
     dark: bool,
@@ -40,7 +53,7 @@ pub struct Workspace {
     plan_bounds: Bounds<Pixels>,
     /// The first time the plan gets its size it also gets a sensible view.
     fitted: bool,
-    space: bool,
+    pub(crate) space: bool,
     version_name: Entity<InputState>,
     _events: Vec<gpui::Subscription>,
 }
@@ -52,6 +65,12 @@ impl Workspace {
         let enter = cx.subscribe_in(&version_name, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.save_version(window, cx);
+            }
+        });
+        let activation = cx.observe_window_activation(window, |this, window, _| {
+            if !window.is_window_active() {
+                this.viewport.release_keys();
+                this.space = false;
             }
         });
         // Edits made by the CLI, or another window, show up by themselves.
@@ -75,6 +94,9 @@ impl Workspace {
             editor: Editor::new(store),
             focus,
             fields: Fields::default(),
+            viewport: Viewport::default(),
+            in_3d: false,
+            show: Show::Both,
             panel: Panel::Design,
             library: false,
             dark: false,
@@ -82,7 +104,7 @@ impl Workspace {
             fitted: false,
             space: false,
             version_name,
-            _events: vec![enter],
+            _events: vec![enter, activation],
         }
     }
 
@@ -122,6 +144,7 @@ impl Workspace {
         crate::recent::remember(store.path());
         self.editor = Editor::new(store);
         self.fields = Fields::default();
+        self.viewport.reset();
         self.fitted = false;
         cx.notify();
     }
@@ -178,6 +201,7 @@ impl Workspace {
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.in_3d = false;
         let pan = e.button == MouseButton::Middle || self.space;
         self.editor.pointer_down(self.on_plan(e.position), pan);
         cx.notify();
@@ -186,6 +210,9 @@ impl Workspace {
     fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let busy = e.pressed_button.is_some();
         // Selecting shows nothing until something is dragged.
+        if self.viewport.is_busy() {
+            return;
+        }
         if busy || (self.editor.tool != Tool::Select && self.plan_bounds.contains(&e.position)) {
             self.editor.pointer_move(self.on_plan(e.position));
             cx.notify();
@@ -193,6 +220,9 @@ impl Workspace {
     }
 
     fn mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.viewport.is_busy() {
+            return;
+        }
         self.editor.pointer_up(self.on_plan(e.position));
         self.report(window, cx);
         cx.notify();
@@ -200,7 +230,7 @@ impl Workspace {
 
     /// Problems while drawing live in the status bar; one that stopped a
     /// finished edit deserves more attention.
-    fn report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(problem) = self.editor.problem.take() {
             window.push_notification(Notification::warning(problem), cx);
         }
@@ -227,6 +257,11 @@ impl Workspace {
         }
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
+        if self.in_3d && !m.secondary(cx) && self.viewport.key_down(key) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let arrow = match key {
             "left" => Some(pt(-1.0, 0.0)),
             "right" => Some(pt(1.0, 0.0)),
@@ -265,12 +300,25 @@ impl Workspace {
                 "f" => self.library = !self.library,
                 "t" => self.editor.turn_selection(),
                 "g" => self.editor.grid = !self.editor.grid,
-                "0" => self.editor.zoom_to_fit(),
+                "0" => self.fit(),
+                "1" => self.set_show(Show::Plan),
+                "2" => self.set_show(Show::Both),
+                "3" => self.set_show(Show::Model),
                 _ => return,
             }
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    fn fit(&mut self) {
+        self.editor.zoom_to_fit();
+        self.viewport.fit();
+    }
+
+    fn set_show(&mut self, show: Show) {
+        self.show = show;
+        self.in_3d = show == Show::Model;
     }
 
     // Parts of the window
@@ -334,6 +382,15 @@ impl Workspace {
                     })
                 }))
             });
+        let this = cx.entity();
+        let show = Segmented::new("show", ["Plan", "Plan and 3D", "3D"], self.show as usize)
+            .on_select(move |i, window, cx| {
+                this.update(cx, |this, cx| {
+                    window.focus(&this.focus, cx);
+                    this.set_show([Show::Plan, Show::Both, Show::Model][i]);
+                    cx.notify();
+                })
+            });
         TitleBar::new().h(chrome::BAR).bg(p.surface).child(
             div()
                 .flex()
@@ -353,7 +410,10 @@ impl Workspace {
                         .shortcut("Ctrl+Shift+Z")
                         .disabled(!can_redo)
                         .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
-                ),
+                )
+                .child(div().flex_1())
+                .child(show)
+                .child(div().w(space::S)),
         )
     }
 
@@ -404,7 +464,7 @@ impl Workspace {
                 ToolButton::new("fit", IconName::Maximize, "Show everything")
                     .shortcut("0")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.editor.zoom_to_fit();
+                        this.fit();
                         cx.notify();
                     })),
             )
@@ -641,6 +701,12 @@ impl Workspace {
         let p = palette(cx);
         let drawing = self.editor.start.is_some();
         let help = match &self.editor.tool {
+            Tool::Select if self.in_3d && self.viewport.is_walking() => {
+                "Walk with W A S D or the arrow keys, drag to look around. Shift is faster."
+            }
+            Tool::Select if self.in_3d => {
+                "Drag to turn, right-drag to move, scroll to zoom. Drag selected furniture."
+            }
             Tool::Select if self.editor.selection.is_some() => {
                 "Drag to move. Arrow keys nudge, Delete removes, Ctrl+Z undoes."
             }
@@ -699,6 +765,9 @@ fn age(time: i64) -> String {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_fields(window, cx);
+        if self.show != Show::Plan {
+            self.update_viewport(window, cx);
+        }
         let p = palette(cx);
         let library = self.library.then(|| self.library_panel(cx));
         div()
@@ -706,6 +775,7 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(|this, e: &gpui::KeyUpEvent, _, cx| {
+                this.viewport.key_up(&e.keystroke.key);
                 if e.keystroke.key == "space" {
                     this.space = false;
                     cx.notify();
@@ -726,7 +796,11 @@ impl Render for Workspace {
                     .min_h_0()
                     .child(self.toolbar(cx))
                     .children(library)
-                    .child(self.plan_view(cx))
+                    .when(self.show != Show::Model, |d| d.child(self.plan_view(cx)))
+                    .when(self.show == Show::Both, |d| {
+                        d.child(div().w(px(1.0)).h_full().flex_none().bg(p.line))
+                    })
+                    .when(self.show != Show::Plan, |d| d.child(self.model_view(cx)))
                     .child(self.side_panel(cx)),
             )
             .child(self.status_bar(cx))

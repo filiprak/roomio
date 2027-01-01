@@ -1,14 +1,17 @@
 //! Uses the real window with mouse and keyboard, offscreen. Set ROOMIO_SHOTS
 //! to a directory to keep screenshots.
 use gpui::{
-    KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, point, px, size,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, point, px, size,
 };
+use image::RgbaImage;
 use roomio_app::workspace;
-use roomio_core::Project;
+use roomio_core::{Command, Project};
 use roomio_store::Store;
 use roomio_ui::testing::Offscreen;
 use std::path::PathBuf;
+use std::sync::Once;
+use std::time::Duration;
 
 struct App {
     off: Offscreen,
@@ -22,12 +25,18 @@ fn at(x: f32, y: f32) -> Point<Pixels> {
 }
 
 impl App {
-    fn start() -> Self {
-        // SAFETY: no other thread of this test reads the environment.
-        unsafe { std::env::set_var("ROOMIO_NO_RECENT", "1") };
+    fn start(commands: &str) -> Self {
+        static ENV: Once = Once::new();
+        // SAFETY: every test waits here before it does anything that reads the
+        // environment.
+        ENV.call_once(|| unsafe { std::env::set_var("ROOMIO_NO_RECENT", "1") });
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("home.roomio");
-        let store = Store::create(&file, Project::new("Test home")).unwrap();
+        let mut store = Store::create(&file, Project::new("Test home")).unwrap();
+        let commands: Vec<Command> = serde_json::from_str(commands).unwrap();
+        if !commands.is_empty() {
+            store.apply(&commands).unwrap();
+        }
         let off =
             Offscreen::open(size(px(1280.0), px(800.0)), |w, cx| workspace::open(store, w, cx))
                 .unwrap();
@@ -77,6 +86,21 @@ impl App {
     fn keys(&mut self, keys: &str) {
         keys.chars().for_each(|c| self.key(&c.to_string(), Modifiers::default()));
     }
+    /// Waits until the 3D thread has nothing new to show.
+    fn settle(&mut self) -> RgbaImage {
+        let mut last = self.off.screenshot().unwrap();
+        let mut same = 0;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(40));
+            let next = self.off.screenshot().unwrap();
+            same = if next == last { same + 1 } else { 0 };
+            last = next;
+            if same == 8 {
+                break;
+            }
+        }
+        last
+    }
     fn shot(&mut self, name: &str) {
         let image = self.off.screenshot().unwrap();
         if let Some(dir) = std::env::var_os("ROOMIO_SHOTS") {
@@ -87,7 +111,8 @@ impl App {
 
 #[test]
 fn draws_an_apartment() {
-    let mut app = App::start();
+    let mut app = App::start("[]");
+    app.keys("1");
     app.shot("empty");
 
     app.keys("r");
@@ -127,4 +152,58 @@ fn draws_an_apartment() {
     assert_eq!(app.saved().floors[0].items.len(), count - 1);
     app.click(520.0, 300.0);
     app.shot("room");
+}
+
+#[test]
+fn works_in_3d() {
+    let mut app = App::start(include_str!("../../../examples/apartment.json"));
+    // The engine starts with the first picture; give a slow machine time.
+    for _ in 0..50 {
+        let image = app.settle();
+        let colors: std::collections::HashSet<_> = image
+            .enumerate_pixels()
+            .filter(|(x, ..)| (560..980).contains(x))
+            .map(|p| p.2)
+            .collect();
+        if colors.len() > 500 {
+            break;
+        }
+    }
+    app.shot("both");
+
+    app.keys("3");
+    let before = app.settle();
+    app.shot("model");
+    app.drag((500.0, 400.0), (700.0, 420.0));
+    assert!(app.settle() != before, "dragging turns the model");
+    app.keys("0");
+
+    // Straight from above, the sofa is easy to find and drag.
+    app.drag((500.0, 200.0), (500.0, 600.0));
+    app.settle();
+    app.shot("above");
+    let sofa = |app: &App| app.saved().floors[0].items[0].at;
+    let start = sofa(&app);
+    app.click(397.0, 330.0);
+    app.settle();
+    app.shot("selected");
+    assert_eq!(sofa(&app), start, "a click only selects");
+    app.drag((397.0, 330.0), (480.0, 250.0));
+    assert!(sofa(&app).dist(start) > 500.0, "a selected sofa can be dragged in 3D");
+    app.settle();
+    app.shot("moved");
+
+    let segments = at(960.0, 70.0);
+    app.click(segments.x.into(), segments.y.into());
+    let before = app.settle();
+    app.shot("walk");
+    app.keys("w");
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(50));
+        app.off.input(MouseMoveEvent { position: at(500.0, 500.0), ..Default::default() }).unwrap();
+    }
+    let keystroke = Keystroke { key: "w".into(), ..Default::default() };
+    app.off.input(KeyUpEvent { keystroke }).unwrap();
+    assert!(app.settle() != before, "W walks forward");
+    app.shot("walked");
 }

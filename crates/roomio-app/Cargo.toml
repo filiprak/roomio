@@ -7,17 +7,21 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-channel.workspace = true
+glam.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 gpui_platform.workspace = true
 image.workspace = true
 roomio-core.workspace = true
+roomio-io.workspace = true
 roomio-render.workspace = true
 roomio-store.workspace = true
 roomio-ui.workspace = true
 
 [dev-dependencies]
 roomio-ui = { workspace = true, features = ["testing"] }
+serde_json.workspace = true
 tempfile = "3"
 wgpu.workspace = true
 
