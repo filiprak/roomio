@@ -56,6 +56,7 @@ pub fn models() -> &'static [Model] {
             m("kitchen-backsplash", "Backsplash", "Kitchen", [600.0, 10.0, 560.0]),
             m("kitchen-island", "Kitchen island", "Kitchen", [1800.0, 900.0, 900.0]),
             m("fridge", "Fridge", "Kitchen", [595.0, 640.0, 2045.0]),
+            m("induction-hob", "Induction hob", "Kitchen", [590.0, 520.0, 6.0]),
         ]
     });
     &MODELS

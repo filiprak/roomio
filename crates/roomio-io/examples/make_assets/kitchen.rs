@@ -373,6 +373,37 @@ fn island() -> Result {
     u.model()
 }
 
+/// Lies on a worktop: black glass with four places to cook.
+fn induction_hob() -> Result {
+    let (mut glass, mut marks) = (Mesh::default(), Mesh::default());
+    let top = 0.006;
+    soft(&mut glass, v(0.0, top / 2.0, 0.0), v(0.59, top, 0.52), 0.002);
+    for (x, z, radius) in [
+        (-0.145, -0.12, 0.09),
+        (-0.145, 0.085, 0.105),
+        (0.145, -0.12, 0.105),
+        (0.145, 0.085, 0.075),
+    ] {
+        let mut ring = Mesh::default();
+        turned(&mut ring, &[(radius, 0.0), (radius - 0.002, 0.0)]);
+        add(&mut marks, ring, v(x, top + 0.0003, z));
+        for size in [v(0.012, 0.0, 0.001), v(0.001, 0.0, 0.012)] {
+            let middle = v(x, top, z);
+            slab(&mut marks, middle - size, middle + size + Vec3::Y * 0.0003);
+        }
+    }
+    // Where to touch it, along the front.
+    for i in -4..=4 {
+        let middle = v(i as f32 * 0.03, top, 0.232);
+        let half = v(if i == 0 { 0.008 } else { 0.003 }, 0.0, 0.003);
+        slab(&mut marks, middle - half, middle + half + Vec3::Y * 0.0003);
+    }
+    Model3d::new(vec![
+        (glass, paint("black glass", [0.006, 0.006, 0.007], 0.05, 0.0)),
+        (marks, paint("marks", [0.35, 0.36, 0.37], 0.5, 0.0)),
+    ])
+}
+
 pub fn models() -> anyhow::Result<Vec<(&'static str, Model3d)>> {
     Ok(vec![
         ("kitchen-base", base(&[PLINTH, WORKTOP.0]).model()?),
@@ -388,6 +419,7 @@ pub fn models() -> anyhow::Result<Vec<(&'static str, Model3d)>> {
         ("kitchen-backsplash", backsplash()?),
         ("kitchen-island", island()?),
         ("fridge", fridge()?),
+        ("induction-hob", induction_hob()?),
         ("led-strip", led_strip()?),
     ])
 }

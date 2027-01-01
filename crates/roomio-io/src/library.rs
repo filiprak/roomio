@@ -26,6 +26,7 @@ fn builtin(name: &str) -> Option<&'static [u8]> {
         "kitchen-backsplash.glb" => include_bytes!("../assets/kitchen-backsplash.glb"),
         "kitchen-island.glb" => include_bytes!("../assets/kitchen-island.glb"),
         "fridge.glb" => include_bytes!("../assets/fridge.glb"),
+        "induction-hob.glb" => include_bytes!("../assets/induction-hob.glb"),
         "oak.png" => include_bytes!("../assets/oak.png"),
         "tile.png" => include_bytes!("../assets/tile.png"),
         _ => return None,
