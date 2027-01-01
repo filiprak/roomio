@@ -1,0 +1,585 @@
+//! The right-hand panel: properties of whatever is selected.
+
+use crate::workspace::Workspace;
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder, px,
+};
+use gpui_component::{
+    Sizable, WindowExt,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+    notification::Notification,
+    tooltip::Tooltip,
+};
+use roomio_core::{Command, Id, Material, OpeningKind, UnitSystem};
+use roomio_ui::{Section, Segmented, chrome, field, hint, palette, space};
+use std::rc::Rc;
+
+type Pick = Rc<dyn Fn(&str, &mut App)>;
+
+/// What a text field edits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Prop {
+    ProjectName,
+    FloorName,
+    CeilingHeight,
+    SunAzimuth,
+    SunAltitude,
+    RoomName,
+    RoomWidth,
+    RoomDepth,
+    WallLength,
+    WallThickness,
+    WallHeight,
+    OpeningOffset,
+    OpeningWidth,
+    OpeningHeight,
+    OpeningSill,
+    ItemName,
+    ItemWidth,
+    ItemDepth,
+    ItemHeight,
+    ItemRotation,
+    ItemElevation,
+}
+
+struct Field {
+    prop: Prop,
+    input: Entity<InputState>,
+    /// The value last put into the input by us.
+    shown: String,
+    _events: Subscription,
+}
+
+/// Text fields for the current selection, kept alive between frames.
+#[derive(Default)]
+pub struct Fields {
+    target: Option<Id>,
+    list: Vec<Field>,
+}
+
+impl Fields {
+    fn input(&self, prop: Prop) -> Option<Input> {
+        let f = self.list.iter().find(|f| f.prop == prop)?;
+        Some(Input::new(&f.input).small())
+    }
+}
+
+impl Workspace {
+    /// The editable properties of the selection, as text.
+    fn properties(&self) -> Vec<(Prop, String)> {
+        let e = &self.editor;
+        let project = e.project();
+        let u = project.units;
+        let floor = e.floor();
+        let degrees = |v: f64| format!("{}°", roomio_core::geom::tidy(v));
+        let Some(id) = e.selection else {
+            return vec![
+                (Prop::ProjectName, project.name.clone()),
+                (Prop::FloorName, floor.name.clone()),
+                (Prop::CeilingHeight, u.length(floor.height)),
+                (Prop::SunAzimuth, degrees(project.sun.azimuth)),
+                (Prop::SunAltitude, degrees(project.sun.altitude)),
+            ];
+        };
+        if let Some(w) = floor.wall(id) {
+            vec![
+                (Prop::WallLength, u.length(w.len())),
+                (Prop::WallThickness, u.length(w.thickness)),
+                (Prop::WallHeight, u.length(w.height.unwrap_or(floor.height))),
+            ]
+        } else if let Some(o) = floor.opening(id) {
+            vec![
+                (Prop::OpeningWidth, u.length(o.width)),
+                (Prop::OpeningHeight, u.length(o.height)),
+                (Prop::OpeningSill, u.length(o.sill)),
+                (Prop::OpeningOffset, u.length(o.offset - o.width / 2.0)),
+            ]
+        } else if let Some(i) = floor.item(id) {
+            vec![
+                (Prop::ItemName, i.name.clone()),
+                (Prop::ItemWidth, u.length(i.size[0])),
+                (Prop::ItemDepth, u.length(i.size[1])),
+                (Prop::ItemHeight, u.length(i.size[2])),
+                (Prop::ItemRotation, degrees(i.rotation)),
+                (Prop::ItemElevation, u.length(i.elevation)),
+            ]
+        } else if let Some(r) = floor.room(id) {
+            let extent = e.layout().room(id).map(|s| s.extent()).unwrap_or_default();
+            vec![
+                (Prop::RoomName, r.name.clone()),
+                (Prop::RoomWidth, u.length(extent.x)),
+                (Prop::RoomDepth, u.length(extent.y)),
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Brings the text fields in line with the selection and the project.
+    pub(crate) fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.properties();
+        let same = self.fields.target == self.editor.selection
+            && self.fields.list.iter().map(|f| f.prop).eq(wanted.iter().map(|(p, _)| *p));
+        if same {
+            for (f, (_, value)) in self.fields.list.iter_mut().zip(wanted) {
+                let typing = gpui::Focusable::focus_handle(f.input.read(cx), cx).is_focused(window);
+                if f.shown != value && !typing {
+                    f.input.update(cx, |s, cx| s.set_value(value.clone(), window, cx));
+                    f.shown = value;
+                }
+            }
+            return;
+        }
+        self.fields.target = self.editor.selection;
+        self.fields.list = wanted
+            .into_iter()
+            .map(|(prop, value)| {
+                let text = value.clone();
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+                let events =
+                    cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
+                        match event {
+                            InputEvent::PressEnter { .. } => {
+                                // Leaving the field commits it, see below.
+                                window.focus(&this.focus, cx);
+                            }
+                            InputEvent::Blur => {
+                                let text = input.read(cx).value().to_string();
+                                this.field_done(prop, text, window, cx);
+                            }
+                            _ => {}
+                        }
+                    });
+                Field { prop, input, shown: value, _events: events }
+            })
+            .collect();
+    }
+
+    fn field_done(
+        &mut self,
+        prop: Prop,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.fields.target;
+        let Some(f) = self.fields.list.iter_mut().find(|f| f.prop == prop) else { return };
+        if f.shown == text {
+            return;
+        }
+        // Whatever happens, show the resulting value next time.
+        f.shown = text.clone();
+        match self.command_for(prop, target, &text) {
+            Ok(command) => {
+                self.editor.commit(vec![command]);
+            }
+            Err(message) => self.editor.problem = Some(message),
+        }
+        if let Some(problem) = self.editor.problem.take() {
+            window.push_notification(Notification::error(problem), cx);
+        }
+        cx.notify();
+    }
+
+    fn command_for(&self, prop: Prop, id: Option<Id>, text: &str) -> Result<Command, String> {
+        let units = self.editor.project().units;
+        let length = || units.parse_length(text).map(Some).map_err(|e| e.to_string());
+        let degrees = || {
+            text.trim_end_matches('°')
+                .trim()
+                .replace(',', ".")
+                .parse::<f64>()
+                .map(Some)
+                .map_err(|_| format!("'{text}' is not an angle"))
+        };
+        let name = || Some(text.to_string());
+        let floor = self.editor.floor();
+        let id = id.unwrap_or(floor.id);
+        let room = |width, depth| Command::ResizeRoom { id, width, depth };
+        let wall =
+            |length, thickness, height| Command::UpdateWall { id, thickness, height, length };
+        let opening = |offset, width, height, sill| Command::UpdateOpening {
+            id,
+            wall: None,
+            offset,
+            width,
+            height,
+            sill,
+            flip_hinge: None,
+            flip_side: None,
+        };
+        let item = |name, size, rotation, elevation| Command::UpdateItem {
+            id,
+            at: None,
+            rotation,
+            size,
+            elevation,
+            name,
+            material: None,
+        };
+        let resized = |axis: usize| -> Result<_, String> {
+            let mut size = floor.item(id).ok_or("it was deleted")?.size;
+            size[axis] = length()?.unwrap_or(size[axis]);
+            Ok(Some(size))
+        };
+        Ok(match prop {
+            Prop::ProjectName => Command::SetProject { name: name(), units: None, facade: None },
+            Prop::FloorName => Command::UpdateFloor { id, name: name(), height: None },
+            Prop::CeilingHeight => Command::UpdateFloor { id, name: None, height: length()? },
+            Prop::SunAzimuth => Command::SetSun { azimuth: degrees()?, altitude: None },
+            Prop::SunAltitude => Command::SetSun { azimuth: None, altitude: degrees()? },
+            Prop::RoomName => Command::UpdateRoom {
+                id,
+                name: name(),
+                floor_material: None,
+                wall_material: None,
+                ceiling_material: None,
+            },
+            Prop::RoomWidth => room(length()?, None),
+            Prop::RoomDepth => room(None, length()?),
+            Prop::WallLength => wall(length()?, None, None),
+            Prop::WallThickness => wall(None, length()?, None),
+            Prop::WallHeight => {
+                // Full height means "up to the ceiling", also when that changes.
+                let h = length()?.filter(|h| (h - floor.height).abs() > 1.0);
+                wall(None, None, Some(h.unwrap_or(0.0)))
+            }
+            Prop::OpeningOffset => {
+                let half = floor.opening(id).ok_or("it was deleted")?.width / 2.0;
+                opening(length()?.map(|l| l + half), None, None, None)
+            }
+            Prop::OpeningWidth => opening(None, length()?, None, None),
+            Prop::OpeningHeight => opening(None, None, length()?, None),
+            Prop::OpeningSill => opening(None, None, None, length()?),
+            Prop::ItemName => item(name(), None, None, None),
+            Prop::ItemWidth => item(None, resized(0)?, None, None),
+            Prop::ItemDepth => item(None, resized(1)?, None, None),
+            Prop::ItemHeight => item(None, resized(2)?, None, None),
+            Prop::ItemRotation => item(None, None, degrees()?, None),
+            Prop::ItemElevation => item(None, None, None, length()?),
+        })
+    }
+
+    fn row(&self, label: &'static str, prop: Prop, cx: &App) -> AnyElement {
+        match self.fields.input(prop) {
+            Some(input) => field(label, input, cx).into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    pub(crate) fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
+        let floor = self.editor.floor();
+        let Some(id) = self.editor.selection else {
+            return self.project_panel(cx).into_any_element();
+        };
+        if floor.room(id).is_some() {
+            self.room_panel(id, cx)
+        } else if floor.wall(id).is_some() {
+            self.wall_panel(id, cx)
+        } else if let Some(o) = floor.opening(id) {
+            self.opening_panel(o.clone(), cx)
+        } else {
+            self.item_panel(id, cx)
+        }
+    }
+
+    fn project_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let project = self.editor.project();
+        let units = project.units;
+        let area: f64 = self.editor.layout().rooms.iter().map(|r| r.area).sum();
+        let pick = Self::picker(cx, |facade| Command::SetProject {
+            name: None,
+            units: None,
+            facade: Some(facade),
+        });
+        div()
+            .child(
+                Section::new("Project").child(self.row("Name", Prop::ProjectName, cx)).child(
+                    field(
+                        "Units",
+                        Segmented::new("units", ["Metric", "Imperial"], units as usize)
+                            .fill()
+                            .on_select({
+                                let this = cx.entity();
+                                move |i, _, cx| {
+                                    let units =
+                                        [UnitSystem::Metric, UnitSystem::Imperial][i.min(1)];
+                                    this.update(cx, |this, cx| {
+                                        this.run(
+                                            Command::SetProject {
+                                                name: None,
+                                                units: Some(units),
+                                                facade: None,
+                                            },
+                                            cx,
+                                        )
+                                    });
+                                }
+                            }),
+                        cx,
+                    ),
+                ),
+            )
+            .child(
+                Section::new("Floor")
+                    .child(self.row("Name", Prop::FloorName, cx))
+                    .child(self.row("Ceiling height", Prop::CeilingHeight, cx))
+                    .child(field("Floor area", units.area(area), cx)),
+            )
+            .child(
+                Section::new("Sunlight")
+                    .child(self.row("Direction", Prop::SunAzimuth, cx))
+                    .child(self.row("Height", Prop::SunAltitude, cx))
+                    .child(hint("Direction 0° is the top of the plan, 90° the right.", cx)),
+            )
+            .child(Section::new("Outside walls").child(self.swatches(
+                "facade",
+                Some(&project.facade),
+                pick,
+                cx,
+            )))
+    }
+
+    fn room_panel(&self, id: Id, cx: &mut Context<Self>) -> AnyElement {
+        let (Some(room), Some(shape)) =
+            (self.editor.floor().room(id).cloned(), self.editor.layout().room(id).cloned())
+        else {
+            return div().into_any_element();
+        };
+        let units = self.editor.project().units;
+        let set = |part: usize| {
+            Self::picker(cx, move |key| {
+                let pick = |i| (part == i).then(|| key.clone());
+                Command::UpdateRoom {
+                    id,
+                    name: None,
+                    floor_material: pick(0),
+                    wall_material: pick(1),
+                    ceiling_material: pick(2),
+                }
+            })
+        };
+        let (floors, walls, ceilings) = (set(0), set(1), set(2));
+        div()
+            .child(
+                Section::new("Room")
+                    .child(self.row("Name", Prop::RoomName, cx))
+                    .child(self.row("Width", Prop::RoomWidth, cx))
+                    .child(self.row("Depth", Prop::RoomDepth, cx))
+                    .child(field("Floor area", units.area(shape.area), cx))
+                    .child(field("Perimeter", units.length(shape.perimeter), cx)),
+            )
+            .child(Section::new("Floor").child(self.swatches(
+                "floor",
+                Some(&room.floor_material),
+                floors,
+                cx,
+            )))
+            .child(Section::new("Walls").child(self.swatches(
+                "walls",
+                Some(&room.wall_material),
+                walls,
+                cx,
+            )))
+            .child(Section::new("Ceiling").child(self.swatches(
+                "ceiling",
+                Some(&room.ceiling_material),
+                ceilings,
+                cx,
+            )))
+            .child(self.delete_section("Delete room", cx))
+            .into_any_element()
+    }
+
+    fn wall_panel(&self, id: Id, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .child(
+                Section::new("Wall")
+                    .child(self.row("Length", Prop::WallLength, cx))
+                    .child(self.row("Thickness", Prop::WallThickness, cx))
+                    .child(self.row("Height", Prop::WallHeight, cx))
+                    .child(Button::new("split").small().label("Add corner in the middle").on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(w) = this.editor.floor().wall(id) {
+                                let at = w.at(w.len() / 2.0);
+                                this.run(Command::SplitWall { id, at }, cx);
+                            }
+                        }),
+                    ))
+                    .child(hint("Drag the round handles to move a corner.", cx)),
+            )
+            .child(self.delete_section("Delete wall", cx))
+            .into_any_element()
+    }
+
+    fn opening_panel(&self, o: roomio_core::Opening, cx: &mut Context<Self>) -> AnyElement {
+        let title = match o.kind {
+            OpeningKind::Door => "Door",
+            OpeningKind::Window => "Window",
+            OpeningKind::Opening => "Opening",
+        };
+        let flip = move |hinge: bool, side: bool| Command::UpdateOpening {
+            id: o.id,
+            wall: None,
+            offset: None,
+            width: None,
+            height: None,
+            sill: None,
+            flip_hinge: hinge.then_some(!o.flip_hinge),
+            flip_side: side.then_some(!o.flip_side),
+        };
+        div()
+            .child(
+                Section::new(title)
+                    .child(self.row("Width", Prop::OpeningWidth, cx))
+                    .child(self.row("Height", Prop::OpeningHeight, cx))
+                    .child(self.row("Above floor", Prop::OpeningSill, cx))
+                    .child(self.row("From wall end", Prop::OpeningOffset, cx))
+                    .when(o.kind == OpeningKind::Door, |s| {
+                        s.child(
+                            div()
+                                .flex()
+                                .gap(space::S)
+                                .child(Button::new("hinge").small().label("Swap hinge").on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.run(flip(true, false), cx)
+                                    }),
+                                ))
+                                .child(Button::new("side").small().label("Swap side").on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.run(flip(false, true), cx)
+                                    }),
+                                )),
+                        )
+                    }),
+            )
+            .child(self.delete_section(format!("Delete {}", title.to_lowercase()), cx))
+            .into_any_element()
+    }
+
+    fn item_panel(&self, id: Id, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = self.editor.floor().item(id).cloned() else {
+            return div().into_any_element();
+        };
+        let set = Self::picker(cx, move |key| Command::UpdateItem {
+            id,
+            at: None,
+            rotation: None,
+            size: None,
+            elevation: None,
+            name: None,
+            material: Some(key),
+        });
+        let original = set.clone();
+        let has_override = item.material.is_some();
+        div()
+            .child(
+                Section::new("Furniture")
+                    .child(self.row("Name", Prop::ItemName, cx))
+                    .child(self.row("Width", Prop::ItemWidth, cx))
+                    .child(self.row("Depth", Prop::ItemDepth, cx))
+                    .child(self.row("Height", Prop::ItemHeight, cx))
+                    .child(self.row("Rotation", Prop::ItemRotation, cx))
+                    .child(self.row("Above floor", Prop::ItemElevation, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(space::S)
+                            .child(Button::new("turn").small().label("Turn 90°").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor.turn_selection();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(Button::new("copy").small().label("Duplicate").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor.duplicate_selection();
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                Section::new("Material")
+                    .when(has_override, |s| {
+                        s.action(
+                            Button::new("original")
+                                .small()
+                                .ghost()
+                                .label("Use original")
+                                .on_click(move |_, _, cx| original("", cx)),
+                        )
+                    })
+                    .child(self.swatches("item", item.material.as_ref(), set, cx)),
+            )
+            .child(self.delete_section("Delete furniture", cx))
+            .into_any_element()
+    }
+
+    fn delete_section(
+        &self,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div().p(space::M).child(
+            Button::new("delete").small().danger().outline().label(label).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.editor.delete_selection();
+                    cx.notify();
+                },
+            )),
+        )
+    }
+
+    /// Turns a picked material key into a command and runs it.
+    fn picker(cx: &Context<Self>, build: impl Fn(String) -> Command + 'static) -> Pick {
+        let this = cx.entity();
+        Rc::new(move |key, cx| this.update(cx, |this, cx| this.run(build(key.to_string()), cx)))
+    }
+
+    /// A grid of material chips.
+    fn swatches(
+        &self,
+        id: &'static str,
+        selected: Option<&String>,
+        on_pick: Pick,
+        cx: &App,
+    ) -> gpui::Div {
+        let p = palette(cx);
+        let materials: Vec<Material> = self.editor.project().all_materials().cloned().collect();
+        let name = materials.iter().find(|m| Some(&m.key) == selected).map(|m| m.name.clone());
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::S)
+            .child(div().flex().flex_wrap().gap(px(6.0)).children(
+                materials.into_iter().enumerate().map(|(i, m)| {
+                    let chosen = Some(&m.key) == selected;
+                    let on_pick = on_pick.clone();
+                    let label: SharedString = m.name.clone().into();
+                    div()
+                        .id((id, i))
+                        .size(px(26.0))
+                        .rounded(chrome::RADIUS)
+                        .border_1()
+                        .border_color(p.line)
+                        .when(chosen, |d| d.border_2().border_color(p.accent_line))
+                        .cursor_pointer()
+                        .overflow_hidden()
+                        .aria_label(label.clone())
+                        .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+                        .child(self.chip(&m))
+                        .on_click(move |_, _, cx| on_pick(&m.key, cx))
+                }),
+            ))
+            .children(name.map(|n| hint(n, cx)))
+    }
+
+    fn chip(&self, m: &Material) -> AnyElement {
+        let [r, g, b] = roomio_core::parse_color(&m.color).unwrap_or([0.5; 3]);
+        div().size_full().rounded(px(4.0)).bg(gpui::Rgba { r, g, b, a: 1.0 }).into_any_element()
+    }
+}

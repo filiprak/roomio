@@ -7,6 +7,7 @@ pub mod geom;
 pub mod layout;
 mod model;
 mod report;
+pub mod snap;
 pub mod units;
 
 pub use command::{Command, CommandError, WALL_THICKNESS};

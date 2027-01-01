@@ -56,6 +56,7 @@ impl UnitSystem {
 
     /// Formats an area given in mm²: `12.4 m²` or `133 ft²`.
     pub fn area(self, mm2: f64) -> String {
+        let mm2 = mm2 + 0.0; // an empty sum is -0
         match self {
             Self::Metric => format!("{:.1} m²", mm2 / 1e6),
             Self::Imperial => format!("{:.0} ft²", mm2 / (MM_PER_FOOT * MM_PER_FOOT)),

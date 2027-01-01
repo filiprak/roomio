@@ -2,7 +2,7 @@
 //! touching the desktop.
 
 use gpui::{
-    AnyWindowHandle, App, Entity, HeadlessAppContext, Pixels, PlatformInput, Render, Size, Window,
+    AnyWindowHandle, App, Entity, HeadlessAppContext, InputEvent, Pixels, Render, Size, Window,
 };
 use image::RgbaImage;
 use std::sync::Arc;
@@ -28,8 +28,8 @@ impl Offscreen {
     }
 
     /// Sends a mouse or key event, then lets everything it started finish.
-    pub fn input(&mut self, event: impl Into<PlatformInput>) -> anyhow::Result<()> {
-        let event = event.into();
+    pub fn input(&mut self, event: impl InputEvent) -> anyhow::Result<()> {
+        let event = event.to_platform_input();
         self.cx.update_window(self.window, |_, window, cx| {
             window.draw(cx).clear(cx);
             window.dispatch_event(event, cx);

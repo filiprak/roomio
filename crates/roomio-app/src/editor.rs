@@ -1,0 +1,993 @@
+//! What happens when you point, click and drag on the plan. No GPUI in here:
+//! positions come in as pixels, edits go out through the [`Store`].
+
+use roomio_core::geom::{self, Pt, pt};
+use roomio_core::snap::{SnapOptions, Snapped, snap_item, snap_point};
+use roomio_core::{Command, Floor, Id, Item, Layout, OpeningKind, Project, WALL_THICKNESS, Wall};
+use roomio_store::Store;
+use std::rc::Rc;
+
+/// Pixels within which things can be grabbed and snapped to.
+const GRAB: f64 = 9.0;
+/// Pixels the pointer may wander during a click.
+const CLICK: f64 = 4.0;
+/// Pixels from an item's edge to its rotation handle.
+pub const HANDLE: f64 = 22.0;
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Tool {
+    #[default]
+    Select,
+    Room,
+    Wall,
+    Opening(OpeningKind),
+    /// Placing the furniture model with this key.
+    Place(String),
+}
+
+/// Where on the plan the window is looking.
+#[derive(Debug, Clone, Copy)]
+pub struct View {
+    pub center: Pt,
+    /// Pixels per millimetre.
+    pub scale: f64,
+    pub size: Pt,
+}
+
+impl View {
+    pub fn to_screen(&self, p: Pt) -> Pt {
+        (p - self.center) * self.scale + self.size * 0.5
+    }
+    pub fn to_plan(&self, s: Pt) -> Pt {
+        (s - self.size * 0.5) * (1.0 / self.scale) + self.center
+    }
+    /// Zooms while keeping the plan under `at` in place.
+    pub fn zoom(&mut self, factor: f64, at: Pt) {
+        let fixed = self.to_plan(at);
+        self.scale = (self.scale * factor).clamp(0.004, 2.0);
+        self.center = self.center + fixed - self.to_plan(at);
+    }
+    pub fn pan(&mut self, by: Pt) {
+        self.center = self.center - by * (1.0 / self.scale);
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Drag {
+    Pan,
+    Item {
+        id: Id,
+        grab: Pt,
+    },
+    Turn {
+        id: Id,
+    },
+    Opening {
+        id: Id,
+        grab: f64,
+    },
+    Wall {
+        id: Id,
+    },
+    Corner {
+        from: Pt,
+    },
+    Room {
+        id: Id,
+    },
+    /// Drawing with the button held.
+    Draw,
+}
+
+struct Press {
+    screen: Pt,
+    plan: Pt,
+    last: Pt,
+    moved: bool,
+    drag: Drag,
+}
+
+pub struct Editor {
+    pub store: Store,
+    pub floor: Id,
+    pub tool: Tool,
+    pub selection: Option<Id>,
+    pub view: View,
+    /// Where the pointer snapped to, for drawing tools.
+    pub snap: Option<Snapped>,
+    /// Start of the wall or room being drawn.
+    pub start: Option<Pt>,
+    /// A measurement typed while drawing.
+    pub typed: String,
+    pub grid: bool,
+    /// Why the last thing could not be done.
+    pub problem: Option<String>,
+    /// Changes whenever the visible project does.
+    pub stamp: u64,
+    pointer: Pt,
+    press: Option<Press>,
+    /// Edit being shown but not saved yet, and the project with it applied.
+    pending: Vec<Command>,
+    preview: Option<Project>,
+    layout: Rc<Layout>,
+}
+
+impl Editor {
+    pub fn new(store: Store) -> Self {
+        let floor = store.project().floors[0].id;
+        let mut editor = Self {
+            store,
+            floor,
+            tool: Tool::Select,
+            selection: None,
+            view: View { center: pt(0.0, 0.0), scale: 0.1, size: pt(800.0, 600.0) },
+            snap: None,
+            start: None,
+            typed: String::new(),
+            grid: true,
+            problem: None,
+            stamp: 0,
+            pointer: Pt::default(),
+            press: None,
+            pending: Vec::new(),
+            preview: None,
+            layout: Rc::default(),
+        };
+        editor.changed();
+        editor
+    }
+
+    /// The project as it should be shown, including an edit in progress.
+    pub fn project(&self) -> &Project {
+        self.preview.as_ref().unwrap_or_else(|| self.store.project())
+    }
+
+    pub fn floor(&self) -> &Floor {
+        let p = self.project();
+        p.floor(self.floor).unwrap_or(&p.floors[0])
+    }
+
+    pub fn layout(&self) -> Rc<Layout> {
+        self.layout.clone()
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.press.as_ref().is_some_and(|p| p.moved)
+    }
+
+    pub fn is_panning(&self) -> bool {
+        matches!(&self.press, Some(Press { moved: true, drag: Drag::Pan, .. }))
+    }
+
+    /// Call after the shown project changed in any way.
+    fn changed(&mut self) {
+        if self.project().floor(self.floor).is_none() {
+            self.floor = self.project().floors[0].id;
+        }
+        self.layout = Rc::new(Layout::of(self.floor()));
+        if let Some(id) = self.selection
+            && !self.project().kinds().contains_key(&id)
+        {
+            self.selection = None;
+        }
+        self.stamp += 1;
+    }
+
+    pub fn set_floor(&mut self, id: Id) {
+        self.cancel();
+        self.floor = id;
+        self.selection = None;
+        self.changed();
+    }
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.cancel();
+        self.tool = tool;
+        if self.tool != Tool::Select {
+            self.selection = None;
+        }
+    }
+
+    /// Drops whatever is in progress. Returns whether there was anything.
+    pub fn cancel(&mut self) -> bool {
+        let busy = self.start.is_some() || self.press.is_some();
+        self.start = None;
+        self.press = None;
+        self.typed.clear();
+        self.snap = None;
+        self.problem = None;
+        self.clear_preview();
+        busy
+    }
+
+    /// Escape: first stop drawing, then put the tool down, then deselect.
+    pub fn escape(&mut self) {
+        if !self.cancel() {
+            if self.tool != Tool::Select {
+                self.tool = Tool::Select;
+            } else {
+                self.selection = None;
+            }
+        }
+    }
+
+    fn clear_preview(&mut self) {
+        self.pending.clear();
+        if self.preview.take().is_some() {
+            self.changed();
+        }
+    }
+
+    /// Shows an edit without saving it. An impossible edit leaves the last
+    /// possible one on screen and explains itself in `problem`.
+    fn propose(&mut self, commands: Vec<Command>) {
+        if commands == self.pending && self.preview.is_some() {
+            return;
+        }
+        let mut next = self.store.project().clone();
+        match next.apply(&commands) {
+            Ok(_) => {
+                self.problem = None;
+                self.pending = commands;
+                self.preview = Some(next);
+                self.changed();
+            }
+            Err(e) => self.problem = Some(e.to_string()),
+        }
+    }
+
+    /// Saves the edit being shown.
+    fn accept(&mut self) -> Vec<Id> {
+        let commands = std::mem::take(&mut self.pending);
+        self.commit(commands)
+    }
+
+    /// Applies and saves commands. Returns the ids they created.
+    pub fn commit(&mut self, commands: Vec<Command>) -> Vec<Id> {
+        self.pending.clear();
+        self.preview = None;
+        let result = self.store.apply(&commands);
+        self.changed();
+        match result {
+            Ok(ids) => {
+                self.problem = None;
+                ids
+            }
+            Err(e) => {
+                self.problem = Some(e.to_string());
+                Vec::new()
+            }
+        }
+    }
+
+    /// Runs something else on the store, such as undo or restoring a version.
+    pub fn with_store<T>(
+        &mut self,
+        f: impl FnOnce(&mut Store) -> roomio_store::Result<T>,
+    ) -> Option<T> {
+        self.cancel();
+        let result = f(&mut self.store);
+        self.changed();
+        result.map_err(|e| self.problem = Some(e.to_string())).ok()
+    }
+
+    /// Picks up edits made elsewhere. Returns whether there were any.
+    pub fn refresh(&mut self) -> bool {
+        // Mid-drag the edit is based on what is on screen; wait for the end.
+        if self.press.is_some() {
+            return false;
+        }
+        match self.store.refresh() {
+            Ok(true) => {
+                self.clear_preview();
+                self.changed();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Fits the floor, or a comfortable empty area, into the window.
+    pub fn zoom_to_fit(&mut self) {
+        let floor = self.floor();
+        let points = floor
+            .walls
+            .iter()
+            .flat_map(|w| [w.a, w.b])
+            .chain(floor.items.iter().flat_map(Item::footprint));
+        let (lo, hi) = geom::bounds(points).unwrap_or((pt(0.0, 0.0), pt(8000.0, 6000.0)));
+        let extent = hi - lo;
+        self.view.center = lo.lerp(hi, 0.5);
+        let fit =
+            (self.view.size.x / (extent.x + 1600.0)).min(self.view.size.y / (extent.y + 1600.0));
+        self.view.scale = fit.clamp(0.004, 0.5);
+    }
+
+    pub fn resize(&mut self, size: Pt) {
+        self.view.size = size;
+    }
+
+    fn grid_step(&self) -> f64 {
+        if self.grid { self.project().units.grid_step() } else { 0.0 }
+    }
+
+    fn snap_options(&self, ignore: Vec<Pt>) -> SnapOptions {
+        SnapOptions {
+            reach: GRAB / self.view.scale,
+            grid: self.grid_step(),
+            from: self.start,
+            ignore,
+        }
+    }
+
+    pub fn pointer_down(&mut self, screen: Pt, pan: bool) {
+        let plan = self.view.to_plan(screen);
+        self.pointer = plan;
+        self.problem = None;
+        let drag = if pan {
+            Drag::Pan
+        } else if self.tool == Tool::Select {
+            self.grab(plan)
+        } else {
+            self.hover(plan);
+            Drag::Draw
+        };
+        self.press = Some(Press { screen, plan, last: screen, moved: false, drag });
+        if !pan && matches!(self.tool, Tool::Room | Tool::Wall) && self.start.is_none() {
+            self.start = self.snap.as_ref().map(|s| s.at);
+        }
+    }
+
+    pub fn pointer_move(&mut self, screen: Pt) {
+        let plan = self.view.to_plan(screen);
+        self.pointer = plan;
+        let Some(press) = &mut self.press else {
+            self.hover(plan);
+            return;
+        };
+        press.moved |= press.screen.dist(screen) > CLICK;
+        if !press.moved {
+            return;
+        }
+        let by = screen - std::mem::replace(&mut press.last, screen);
+        let (drag, begin) = (press.drag.clone(), press.plan);
+        match drag {
+            Drag::Pan => self.view.pan(by),
+            drag => self.drag(&drag, begin, plan),
+        }
+    }
+
+    pub fn pointer_up(&mut self, screen: Pt) {
+        let Some(press) = self.press.take() else { return };
+        let plan = self.view.to_plan(screen);
+        match press.drag {
+            Drag::Pan => {
+                // A click on empty paper.
+                if !press.moved && self.tool == Tool::Select {
+                    self.selection = None;
+                }
+            }
+            Drag::Draw => self.draw(plan, press.moved),
+            _ if press.moved => {
+                self.accept();
+                self.snap = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// What a click in plan coordinates would select.
+    pub fn hit(&self, p: Pt) -> Option<Id> {
+        let reach = GRAB / self.view.scale;
+        let floor = self.floor();
+        if let Some(item) = floor.items.iter().rev().find(|i| geom::contains(&i.footprint(), p)) {
+            return Some(item.id);
+        }
+        let on_wall = |w: &Wall| {
+            geom::closest_on_segment(p, w.a, w.b).dist(p) <= (w.thickness / 2.0).max(reach * 0.7)
+        };
+        let opening = floor.openings.iter().find(|o| {
+            floor.wall(o.wall).is_some_and(|w| {
+                on_wall(w) && ((p - w.a).dot(w.dir()) - o.offset).abs() <= o.width / 2.0
+            })
+        });
+        opening
+            .map(|o| o.id)
+            .or_else(|| floor.walls.iter().find(|w| on_wall(w)).map(|w| w.id))
+            .or_else(|| self.layout.room_at(p).map(|r| r.id))
+    }
+
+    /// Centre of the rotation handle of the selected item, on the plan.
+    pub fn handle(&self, item: &Item) -> Pt {
+        let out = item.size[1] / 2.0 + HANDLE / self.view.scale;
+        item.at + pt(0.0, out).rotated(item.rotation)
+    }
+
+    fn grab(&mut self, p: Pt) -> Drag {
+        let reach = GRAB / self.view.scale;
+        let floor = self.floor();
+        // Handles of the current selection come before anything under them.
+        if let Some(id) = self.selection {
+            if let Some(item) = floor.item(id)
+                && self.handle(item).dist(p) <= reach
+            {
+                return Drag::Turn { id };
+            }
+            if let Some(w) = floor.wall(id)
+                && let Some(from) = [w.a, w.b].into_iter().find(|e| e.dist(p) <= reach)
+            {
+                return Drag::Corner { from };
+            }
+        }
+        let was_selected = self.selection;
+        let Some(id) = self.hit(p) else { return Drag::Pan };
+        let drag = if let Some(i) = floor.item(id) {
+            Drag::Item { id, grab: p - i.at }
+        } else if let Some(o) = floor.opening(id) {
+            let along = floor.wall(o.wall).map_or(0.0, |w| (p - w.a).dot(w.dir()));
+            Drag::Opening { id, grab: along - o.offset }
+        } else if floor.wall(id).is_some() {
+            Drag::Wall { id }
+        } else if was_selected == Some(id) {
+            Drag::Room { id }
+        } else {
+            // Rooms cover most of the plan: only a selected room can be
+            // dragged, otherwise moving around would rearrange the apartment.
+            self.selection = Some(id);
+            return Drag::Draw;
+        };
+        self.selection = Some(id);
+        drag
+    }
+
+    fn drag(&mut self, drag: &Drag, begin: Pt, p: Pt) {
+        // Everything is measured against the saved state, not the preview.
+        let saved = self.store.project().floor(self.floor).cloned();
+        let Some(floor) = saved else { return };
+        let reach = GRAB / self.view.scale;
+        let command = match *drag {
+            Drag::Pan => return,
+            Drag::Draw if self.tool == Tool::Select => {
+                // Press on an unselected room, then drag: look around.
+                let by = self.view.to_screen(p) - self.view.to_screen(begin);
+                self.view.pan(by);
+                return;
+            }
+            Drag::Draw => return self.hover(p),
+            Drag::Item { id, grab } => {
+                let Some(item) = floor.item(id) else { return };
+                let wanted = p - grab;
+                let (near, _) =
+                    snap_item(&self.layout, wanted, item.size, item.rotation, reach, false);
+                let step = self.grid_step() / 2.0;
+                let round = |near: f64, v: f64| {
+                    if near != geom::tidy(v) || step == 0.0 {
+                        near
+                    } else {
+                        (v / step).round() * step
+                    }
+                };
+                let at = pt(round(near.x, wanted.x), round(near.y, wanted.y));
+                update_item(id, Some(at), None)
+            }
+            Drag::Turn { id } => {
+                let Some(item) = floor.item(id) else { return };
+                let v = p - item.at;
+                let angle = (-v.x).atan2(v.y).to_degrees();
+                let step = (angle / 15.0).round() * 15.0;
+                let angle = if (angle - step).abs() < 4.0 { step } else { angle.round() };
+                update_item(id, None, Some(angle))
+            }
+            Drag::Opening { id, grab } => {
+                let Some(o) = floor.opening(id) else { return };
+                // Follow the pointer to another wall, but hold on to this one a bit.
+                let gap = |w: &Wall| geom::closest_on_segment(p, w.a, w.b).dist(p);
+                let wall = floor.walls.iter().filter(|w| w.len() > o.width).min_by(|a, b| {
+                    let score = |w: &Wall| gap(w) - if w.id == o.wall { 3.0 * reach } else { 0.0 };
+                    score(a).total_cmp(&score(b))
+                });
+                let Some(wall) = wall else { return };
+                let along = (p - wall.a).dot(wall.dir());
+                let grab = if wall.id == o.wall { grab } else { 0.0 };
+                Command::UpdateOpening {
+                    id,
+                    wall: Some(wall.id),
+                    offset: Some(self.slide(wall, along - grab, o.width)),
+                    width: None,
+                    height: None,
+                    sill: None,
+                    flip_hinge: None,
+                    flip_side: None,
+                }
+            }
+            Drag::Wall { id } => {
+                let Some(w) = floor.wall(id) else { return };
+                // Walls move sideways only; sliding along makes no sense.
+                let n = w.dir().perp();
+                let target = w.a + n * (p - begin).dot(n);
+                let s = snap_point(&floor, target, &self.snap_options(vec![w.a, w.b]));
+                let by = n * (s.at - w.a).dot(n);
+                Command::MoveWall { id, by }
+            }
+            Drag::Corner { from } => {
+                let others = floor.walls.iter().filter_map(|w| {
+                    if w.a.near(from) { Some(w.b) } else { w.b.near(from).then_some(w.a) }
+                });
+                let mut options = self.snap_options(vec![from]);
+                options.from = others.min_by(|a, b| {
+                    let off = |q: &Pt| (q.x - p.x).abs().min((q.y - p.y).abs());
+                    off(a).total_cmp(&off(b))
+                });
+                let s = snap_point(&floor, p, &options);
+                let to = s.at;
+                self.snap = Some(s);
+                Command::MoveCorner { floor: Some(floor.id), from, to }
+            }
+            Drag::Room { id } => {
+                let step = self.grid_step();
+                let round = |v: f64| if step > 0.0 { (v / step).round() * step } else { v };
+                let by = p - begin;
+                Command::MoveRoom { id, by: pt(round(by.x), round(by.y)) }
+            }
+        };
+        self.propose(vec![command]);
+    }
+
+    /// A tidy position along a wall for something `width` wide.
+    fn slide(&self, wall: &Wall, along: f64, width: f64) -> f64 {
+        let reach = GRAB / self.view.scale;
+        let middle = wall.len() / 2.0;
+        let margin = width / 2.0 + 20.0;
+        let step = self.grid_step() / 2.0;
+        let along = if (along - middle).abs() < reach {
+            middle
+        } else if step > 0.0 {
+            (along / step).round() * step
+        } else {
+            along
+        };
+        along.clamp(margin, (wall.len() - margin).max(margin))
+    }
+
+    /// Shows what a click would do with the current tool.
+    fn hover(&mut self, p: Pt) {
+        match self.tool.clone() {
+            Tool::Select => {}
+            Tool::Room | Tool::Wall => {
+                let snapped = {
+                    // The wall being previewed must not attract its own end.
+                    let saved = self.store.project().floor(self.floor);
+                    saved.map(|f| snap_point(f, p, &self.snap_options(Vec::new())))
+                };
+                self.snap = snapped;
+                self.propose_drawing();
+            }
+            Tool::Opening(kind) => {
+                let reach = 3.0 * GRAB / self.view.scale;
+                let Some(floor) = self.store.project().floor(self.floor) else { return };
+                let near = floor
+                    .walls
+                    .iter()
+                    .map(|w| (w, geom::closest_on_segment(p, w.a, w.b).dist(p)))
+                    .filter(|(w, d)| *d < w.thickness / 2.0 + reach)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                let Some((wall, _)) = near else {
+                    self.clear_preview();
+                    self.problem = None;
+                    return;
+                };
+                let width = match kind {
+                    OpeningKind::Door => 900.0,
+                    OpeningKind::Window => 1200.0,
+                    OpeningKind::Opening => 1000.0,
+                };
+                let offset = self.slide(wall, (p - wall.a).dot(wall.dir()), width);
+                let command = Command::AddOpening {
+                    wall: wall.id,
+                    kind,
+                    offset: Some(offset),
+                    width: None,
+                    height: None,
+                    sill: None,
+                };
+                // Nothing to click on where it does not fit.
+                self.clear_preview();
+                self.propose(vec![command]);
+            }
+            Tool::Place(model) => {
+                let Some(size) = self.project().model(&model).map(|m| m.size) else { return };
+                let reach = GRAB / self.view.scale;
+                let (at, rotation) = snap_item(&self.layout, p, size, 0.0, 2.0 * reach, true);
+                self.propose(vec![Command::AddItem {
+                    floor: Some(self.floor),
+                    model,
+                    at,
+                    rotation,
+                    size: None,
+                    elevation: 0.0,
+                    name: None,
+                    material: None,
+                }]);
+            }
+        }
+    }
+
+    /// Previews the wall or room between `start` and the pointer.
+    fn propose_drawing(&mut self) {
+        let (Some(from), Some(s)) = (self.start, self.snap.clone()) else { return };
+        let Some(to) = self.typed_end(from, s.at).or(Some(s.at)) else { return };
+        match self.drawing(from, to) {
+            Some(command) => self.propose(vec![command]),
+            None => self.clear_preview(),
+        }
+    }
+
+    fn drawing(&self, from: Pt, to: Pt) -> Option<Command> {
+        let v = to - from;
+        match self.tool {
+            Tool::Wall if v.len() >= 50.0 => Some(Command::AddWall {
+                floor: Some(self.floor),
+                a: from,
+                b: to,
+                thickness: None,
+                height: None,
+            }),
+            Tool::Room if v.x.abs() >= 300.0 && v.y.abs() >= 300.0 => Some(Command::AddRoom {
+                floor: Some(self.floor),
+                points: vec![from, pt(to.x, from.y), to, pt(from.x, to.y)],
+                inside: false,
+                name: None,
+                thickness: None,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Where the drawing ends according to typed measurements: one length for
+    /// a wall, inside width and depth for a room.
+    fn typed_end(&self, from: Pt, toward: Pt) -> Option<Pt> {
+        let units = self.project().units;
+        let v = toward - from;
+        if self.tool == Tool::Wall {
+            let length = units.parse_length(&self.typed).ok()?;
+            let dir = if v.len() > 1.0 { v.unit() } else { pt(1.0, 0.0) };
+            return Some(from + dir * length);
+        }
+        let (w, d) = self.typed.split_once(['x', ',', '*'])?;
+        let (w, d) = (units.parse_length(w).ok()?, units.parse_length(d).ok()?);
+        let sign = |v: f64| if v < 0.0 { -1.0 } else { 1.0 };
+        let (w, d) = (w + WALL_THICKNESS, d + WALL_THICKNESS);
+        Some(from + pt(sign(v.x) * w, sign(v.y) * d))
+    }
+
+    /// A character typed on the plan. Returns whether it was used.
+    pub fn type_char(&mut self, c: char) -> bool {
+        if self.start.is_none() || !matches!(self.tool, Tool::Room | Tool::Wall) {
+            return false;
+        }
+        let wanted = c.is_ascii_digit()
+            || ".,'\"".contains(c)
+            || (!self.typed.is_empty() && "xmcinft* ".contains(c));
+        if wanted && self.typed.len() < 24 {
+            self.typed.push(c);
+            self.propose_drawing();
+        }
+        wanted
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        let used = self.typed.pop().is_some();
+        if used {
+            self.propose_drawing();
+        }
+        used
+    }
+
+    /// Enter finishes what is being drawn.
+    pub fn enter(&mut self) {
+        if self.start.is_some() {
+            self.propose_drawing();
+            self.finish_drawing();
+        }
+    }
+
+    fn draw(&mut self, p: Pt, moved: bool) {
+        match self.tool {
+            Tool::Select => {}
+            Tool::Opening(_) => {
+                if self.preview.is_some() {
+                    self.accept();
+                }
+            }
+            Tool::Place(_) => {
+                let ids = self.accept();
+                // One at a time: the new piece is ready to be adjusted.
+                self.tool = Tool::Select;
+                self.selection = ids.first().copied();
+            }
+            Tool::Room | Tool::Wall => {
+                self.hover(p);
+                // The first click only sets the start, unless it was a drag.
+                let started_here =
+                    self.start.zip(self.snap.as_ref()).is_some_and(|(a, s)| a.near(s.at));
+                if moved || !started_here {
+                    self.finish_drawing();
+                }
+            }
+        }
+    }
+
+    fn finish_drawing(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let end = match &self.pending[0] {
+            Command::AddWall { b, .. } => Some(*b),
+            _ => None,
+        };
+        // Reaching an existing wall completes the shape; otherwise go on.
+        let closes = end.is_some_and(|b| {
+            self.store.project().floor(self.floor).is_some_and(|f| {
+                f.walls.iter().any(|w| geom::closest_on_segment(b, w.a, w.b).near(b))
+            })
+        });
+        let ids = self.accept();
+        self.typed.clear();
+        if self.problem.is_some() {
+            return;
+        }
+        match end {
+            Some(b) if !closes => self.start = Some(b),
+            _ => self.start = None,
+        }
+        if self.tool == Tool::Room {
+            self.tool = Tool::Select;
+            self.selection = ids.first().copied();
+        }
+        self.snap = None;
+    }
+
+    pub fn delete_selection(&mut self) {
+        if let Some(id) = self.selection.take() {
+            self.commit(vec![Command::Remove { ids: vec![id] }]);
+        }
+    }
+
+    /// Arrow keys: moves the selected item or room by one step.
+    pub fn nudge(&mut self, direction: Pt, fine: bool) {
+        let Some(id) = self.selection else { return };
+        let by = direction * if fine { 10.0 } else { self.project().units.grid_step() };
+        let command = match self.floor().item(id) {
+            Some(i) => update_item(id, Some(i.at + by), None),
+            None if self.floor().room(id).is_some() => Command::MoveRoom { id, by },
+            None if self.floor().wall(id).is_some() => Command::MoveWall { id, by },
+            None => return,
+        };
+        self.commit(vec![command]);
+    }
+
+    /// Turns the selected item by a quarter.
+    pub fn turn_selection(&mut self) {
+        let item = self.selection.and_then(|id| self.floor().item(id));
+        if let Some((id, r)) = item.map(|i| (i.id, i.rotation)) {
+            self.commit(vec![update_item(id, None, Some(r + 90.0))]);
+        }
+    }
+
+    /// Places a copy of the selected item next to it.
+    pub fn duplicate_selection(&mut self) {
+        let Some(i) = self.selection.and_then(|id| self.floor().item(id)).cloned() else { return };
+        let ids = self.commit(vec![Command::AddItem {
+            floor: Some(self.floor),
+            at: i.at + pt(i.size[0] + 100.0, 0.0).rotated(i.rotation),
+            model: i.model,
+            rotation: i.rotation,
+            size: Some(i.size),
+            elevation: i.elevation,
+            name: Some(i.name),
+            material: i.material,
+        }]);
+        self.selection = ids.first().copied();
+    }
+}
+
+fn update_item(id: Id, at: Option<Pt>, rotation: Option<f64>) -> Command {
+    Command::UpdateItem {
+        id,
+        at,
+        rotation,
+        size: None,
+        elevation: None,
+        name: None,
+        material: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Desk {
+        _dir: tempfile::TempDir,
+        e: Editor,
+    }
+
+    /// An editor where one pixel is 10 mm and the origin is at (400, 300).
+    fn desk() -> Desk {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::create(dir.path().join("t.roomio"), Project::new("Test")).unwrap();
+        Desk { _dir: dir, e: Editor::new(store) }
+    }
+
+    impl Desk {
+        fn px(&self, x: f64, y: f64) -> Pt {
+            self.e.view.to_screen(pt(x, y))
+        }
+        fn click(&mut self, x: f64, y: f64) {
+            let s = self.px(x, y);
+            self.e.pointer_move(s);
+            self.e.pointer_down(s, false);
+            self.e.pointer_up(s);
+        }
+        fn drag(&mut self, a: (f64, f64), b: (f64, f64)) {
+            let (a, b) = (self.px(a.0, a.1), self.px(b.0, b.1));
+            self.e.pointer_move(a);
+            self.e.pointer_down(a, false);
+            for i in 1..=4 {
+                self.e.pointer_move(a.lerp(b, i as f64 / 4.0));
+            }
+            self.e.pointer_up(b);
+        }
+        fn room(&mut self) {
+            self.e.set_tool(Tool::Room);
+            self.drag((0., 0.), (4000., 3000.));
+        }
+        fn floor(&self) -> &Floor {
+            self.e.floor()
+        }
+    }
+
+    #[test]
+    fn a_room_can_be_dragged_or_clicked_out() {
+        let mut d = desk();
+        d.room();
+        assert_eq!(d.floor().rooms.len(), 1);
+        assert_eq!(d.e.tool, Tool::Select);
+        assert_eq!(d.e.selection, Some(d.floor().rooms[0].id));
+        d.e.set_tool(Tool::Room);
+        d.click(4020., 30.);
+        assert_eq!(d.floor().rooms.len(), 1);
+        d.click(7000., 3000.);
+        assert_eq!((d.floor().rooms.len(), d.floor().walls.len()), (2, 7));
+    }
+
+    #[test]
+    fn typed_sizes_are_exact_inside_sizes() {
+        let mut d = desk();
+        d.e.set_tool(Tool::Room);
+        d.click(0., 0.);
+        "412x3.05m".chars().for_each(|c| assert!(d.e.type_char(c)));
+        d.e.enter();
+        assert_eq!(d.e.layout().rooms[0].extent(), pt(4120., 3050.));
+    }
+
+    #[test]
+    fn walls_chain_until_they_close() {
+        let mut d = desk();
+        d.e.set_tool(Tool::Wall);
+        d.click(0., 0.);
+        d.click(3000., 20.);
+        d.click(3000., 2000.);
+        d.e.type_char('3');
+        d.e.type_char('m');
+        d.e.pointer_move(d.px(1000., 2010.));
+        d.e.enter();
+        assert!(d.e.start.is_some());
+        d.click(0., 0.);
+        assert!(d.e.start.is_none());
+        assert_eq!((d.floor().walls.len(), d.floor().rooms.len()), (4, 1));
+        assert_eq!(d.e.store.history(false, 99).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn a_drag_is_one_undo_step() {
+        let mut d = desk();
+        d.room();
+        let before = d.e.store.revision();
+        d.drag((4000., 1500.), (5010., 1700.));
+        assert_eq!(d.e.store.revision(), before + 1);
+        assert_eq!(d.e.layout().rooms[0].extent().x, 4880.);
+        d.e.with_store(Store::undo);
+        assert_eq!(d.e.layout().rooms[0].extent().x, 3880.);
+    }
+
+    #[test]
+    fn corners_can_be_pulled_once_a_wall_is_selected() {
+        let mut d = desk();
+        d.room();
+        d.click(2000., 0.);
+        d.drag((4000., 0.), (5000., -1000.));
+        assert!(d.floor().walls.iter().any(|w| w.a == pt(5000., -1000.)));
+        assert_eq!(d.floor().rooms.len(), 1);
+    }
+
+    #[test]
+    fn doors_preview_on_walls_and_slide_to_others() {
+        let mut d = desk();
+        d.room();
+        d.e.set_tool(Tool::Opening(OpeningKind::Door));
+        d.e.pointer_move(d.px(1000., 60.));
+        assert_eq!(d.floor().openings.len(), 1);
+        assert!(d.e.store.project().floors[0].openings.is_empty());
+        d.e.pointer_move(d.px(2000., 1500.));
+        assert!(d.floor().openings.is_empty());
+        d.click(1000., 60.);
+        d.e.set_tool(Tool::Select);
+        let first = d.floor().openings[0].wall;
+        d.drag((1000., 0.), (4000., 1440.));
+        let o = &d.floor().openings[0];
+        assert_ne!(o.wall, first);
+        // Wall centre is a magnet.
+        assert_eq!(o.offset, 1500.);
+    }
+
+    #[test]
+    fn furniture_places_moves_and_turns() {
+        let mut d = desk();
+        d.room();
+        d.e.set_tool(Tool::Place("sofa".into()));
+        d.click(2000., 300.);
+        let i = d.floor().items[0].clone();
+        assert_eq!((i.at, i.rotation), (pt(2000., 510.), 0.));
+        assert_eq!(d.e.selection, Some(i.id));
+        d.drag((2000., 510.), (2000., 1700.));
+        let handle = d.e.handle(&d.floor().items[0]);
+        d.drag((handle.x, handle.y), (500., 1710.));
+        assert_eq!(d.floor().items[0].rotation, 90.);
+        d.e.duplicate_selection();
+        assert_eq!(d.floor().items.len(), 2);
+        d.e.delete_selection();
+        assert_eq!(d.floor().items.len(), 1);
+    }
+
+    #[test]
+    fn dragging_an_unselected_room_looks_around() {
+        let mut d = desk();
+        d.room();
+        d.e.selection = None;
+        let (before, center) = (d.e.store.revision(), d.e.view.center);
+        d.drag((2000., 1500.), (2500., 1500.));
+        assert_eq!(d.e.store.revision(), before);
+        assert!((d.e.view.center.x - (center.x - 500.)).abs() < 1.0, "{:?}", d.e.view.center);
+    }
+
+    #[test]
+    fn escape_backs_out_step_by_step() {
+        let mut d = desk();
+        d.e.set_tool(Tool::Wall);
+        d.click(0., 0.);
+        d.e.pointer_move(d.px(2000., 0.));
+        assert_eq!(d.floor().walls.len(), 1);
+        d.e.escape();
+        assert!(d.floor().walls.is_empty() && d.e.tool == Tool::Wall);
+        d.e.escape();
+        assert_eq!(d.e.tool, Tool::Select);
+    }
+
+    #[test]
+    fn edits_from_outside_appear() {
+        let mut d = desk();
+        let mut other = Store::open(d.e.store.path()).unwrap();
+        other
+            .apply(&[Command::AddWall {
+                floor: None,
+                a: pt(0., 0.),
+                b: pt(1000., 0.),
+                thickness: None,
+                height: None,
+            }])
+            .unwrap();
+        assert!(d.e.refresh());
+        assert_eq!(d.floor().walls.len(), 1);
+    }
+}

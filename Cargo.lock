@@ -5389,9 +5389,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui",
+ "gpui-component",
+ "gpui_platform",
  "image",
+ "roomio-core",
  "roomio-render",
+ "roomio-store",
  "roomio-ui",
+ "tempfile",
  "wgpu",
 ]
 

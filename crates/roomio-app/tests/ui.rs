@@ -1,0 +1,130 @@
+//! Uses the real window with mouse and keyboard, offscreen. Set ROOMIO_SHOTS
+//! to a directory to keep screenshots.
+use gpui::{
+    KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, point, px, size,
+};
+use roomio_app::workspace;
+use roomio_core::Project;
+use roomio_store::Store;
+use roomio_ui::testing::Offscreen;
+use std::path::PathBuf;
+
+struct App {
+    off: Offscreen,
+    file: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+/// The plan starts right of the 44 px toolbar and below the 44 px title bar.
+fn at(x: f32, y: f32) -> Point<Pixels> {
+    point(px(x), px(y))
+}
+
+impl App {
+    fn start() -> Self {
+        // SAFETY: no other thread of this test reads the environment.
+        unsafe { std::env::set_var("ROOMIO_NO_RECENT", "1") };
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("home.roomio");
+        let store = Store::create(&file, Project::new("Test home")).unwrap();
+        let off =
+            Offscreen::open(size(px(1280.0), px(800.0)), |w, cx| workspace::open(store, w, cx))
+                .unwrap();
+        let mut app = Self { off, file, _dir: dir };
+        app.off.screenshot().unwrap();
+        app
+    }
+    fn saved(&self) -> Project {
+        Store::open(&self.file).unwrap().project().clone()
+    }
+    fn press(&mut self, p: Point<Pixels>) {
+        let button = MouseButton::Left;
+        self.off.input(MouseMoveEvent { position: p, ..Default::default() }).unwrap();
+        self.off
+            .input(MouseDownEvent { button, position: p, click_count: 1, ..Default::default() })
+            .unwrap();
+    }
+    fn release(&mut self, p: Point<Pixels>) {
+        let button = MouseButton::Left;
+        self.off
+            .input(MouseUpEvent { button, position: p, click_count: 1, ..Default::default() })
+            .unwrap();
+    }
+    fn click(&mut self, x: f32, y: f32) {
+        self.press(at(x, y));
+        self.release(at(x, y));
+    }
+    fn drag(&mut self, a: (f32, f32), b: (f32, f32)) {
+        self.press(at(a.0, a.1));
+        for i in 1..=4 {
+            let t = i as f32 / 4.0;
+            let position = at(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            let pressed_button = Some(MouseButton::Left);
+            self.off
+                .input(MouseMoveEvent { position, pressed_button, ..Default::default() })
+                .unwrap();
+        }
+        self.release(at(b.0, b.1));
+    }
+    fn key(&mut self, key: &str, modifiers: Modifiers) {
+        let key_char = (key.len() == 1 && !modifiers.control).then(|| key.to_string());
+        let keystroke = Keystroke { modifiers, key: key.into(), key_char };
+        self.off
+            .input(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
+            .unwrap();
+    }
+    fn keys(&mut self, keys: &str) {
+        keys.chars().for_each(|c| self.key(&c.to_string(), Modifiers::default()));
+    }
+    fn shot(&mut self, name: &str) {
+        let image = self.off.screenshot().unwrap();
+        if let Some(dir) = std::env::var_os("ROOMIO_SHOTS") {
+            image.save(PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn draws_an_apartment() {
+    let mut app = App::start();
+    app.shot("empty");
+
+    app.keys("r");
+    app.drag((200.0, 150.0), (600.0, 450.0));
+    let p = app.saved();
+    assert_eq!(p.floors[0].rooms.len(), 1, "a room was drawn and saved");
+
+    // A second room of an exact size, next to the first.
+    app.keys("r");
+    app.click(600.0, 150.0);
+    app.off.input(MouseMoveEvent { position: at(800.0, 300.0), ..Default::default() }).unwrap();
+    app.keys("250x300");
+    app.shot("typing");
+    app.key("enter", Modifiers::default());
+    let p = app.saved();
+    assert_eq!(p.floors[0].rooms.len(), 2);
+
+    app.keys("d");
+    app.click(600.0, 250.0);
+    app.keys("n");
+    app.click(400.0, 150.0);
+    let kinds: Vec<_> = app.saved().floors[0].openings.iter().map(|o| o.kind).collect();
+    assert_eq!(kinds.len(), 2, "{kinds:?}");
+    app.shot("opening");
+
+    // Furniture from the library.
+    app.keys("vf");
+    app.shot("library");
+    app.key("escape", Modifiers::default());
+    app.click(140.0, 160.0);
+    app.click(400.0, 420.0);
+    assert_eq!(app.saved().floors[0].items.len(), 1);
+    app.shot("item");
+
+    let count = app.saved().floors[0].items.len();
+    app.key("z", Modifiers { control: true, ..Default::default() });
+    assert_eq!(app.saved().floors[0].items.len(), count - 1);
+    app.click(520.0, 300.0);
+    app.shot("room");
+}
