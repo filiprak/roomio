@@ -316,3 +316,34 @@ fn settings_survive_a_restart() {
     app.off.cx.advance_clock(Duration::from_secs(1));
     assert!(paper(&mut app) > 200, "light again");
 }
+
+#[test]
+fn shows_a_hand_over_what_can_be_clicked() {
+    let mut app = App::start("[]");
+    let cursor = |app: &mut App, x: f32, y: f32| {
+        app.off.input(MouseMoveEvent { position: at(x, y), ..Default::default() }).unwrap();
+        app.off.cursor().unwrap()
+    };
+    assert_eq!(cursor(&mut app, 300.0, 200.0), "Arrow", "the plan");
+    assert_eq!(cursor(&mut app, 60.0, 24.0), "PointingHand", "a button");
+
+    app.click(60.0, 24.0);
+    app.settle();
+    app.shot("menu");
+    assert_eq!(cursor(&mut app, 60.0, 70.0), "PointingHand", "a menu row");
+    assert_eq!(cursor(&mut app, 150.0, 70.0), "PointingHand", "the end of a menu row");
+    app.key("escape", Modifiers::default());
+
+    app.click(150.0, 24.0);
+    app.settle();
+    app.shot("floors");
+    assert_eq!(cursor(&mut app, 136.0, 70.0), "PointingHand", "the check mark of a row");
+    app.key("escape", Modifiers::default());
+
+    app.key(",", Modifiers { control: true, ..Default::default() });
+    app.settle();
+    // All of the switch's row reacts to clicks.
+    assert_eq!(cursor(&mut app, 800.0, 212.0), "PointingHand", "a switch");
+    app.click(800.0, 212.0);
+    assert!(!app.settings().load().unwrap().grid);
+}

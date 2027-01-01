@@ -4,13 +4,15 @@
 use crate::{chrome, palette, space, text};
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    ParentElement, Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, rems,
 };
 use gpui_component::{
     Icon, IconNamed, Sizable,
     button::Button,
     input::{Input, InputState},
+    menu::PopupMenuItem,
+    switch::Switch,
     tooltip::Tooltip,
 };
 use std::rc::Rc;
@@ -19,7 +21,49 @@ type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A button of the height all controls share.
 pub fn button(id: impl Into<ElementId>) -> Button {
-    Button::new(id).h(chrome::CONTROL).px(space::M)
+    Button::new(id).h(chrome::CONTROL).px(space::M).cursor_pointer()
+}
+
+/// An on/off switch.
+pub fn switch(id: impl Into<ElementId>) -> Switch {
+    Switch::new(id).cursor_pointer()
+}
+
+/// A row of a dropdown menu.
+pub fn menu_item(label: impl Into<SharedString>) -> PopupMenuItem {
+    menu_row(label.into(), rems(0.5))
+}
+
+/// A row of a dropdown menu in which some row is checked, which leaves room for
+/// the check mark in front of all of them.
+pub fn check_item(label: impl Into<SharedString>, checked: bool) -> PopupMenuItem {
+    menu_row(label.into(), rems(1.5)).checked(checked)
+}
+
+/// `gpui-component` has no way to set the cursor of a menu row, only to fill it.
+/// So the content carries the cursor, `before` and behind itself to the row's edges.
+fn menu_row(label: SharedString, before: Rems) -> PopupMenuItem {
+    let name = label.clone();
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h(rems(1.625))
+            .items_center()
+            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(-before)
+                    .right(rems(-0.5))
+                    .cursor_pointer(),
+            )
+    })
+    .accessibility_label(name)
 }
 
 /// A text field of the height all controls share.

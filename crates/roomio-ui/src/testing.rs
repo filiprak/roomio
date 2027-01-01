@@ -40,6 +40,13 @@ impl Offscreen {
         Ok(())
     }
 
+    /// The name of the cursor over whatever the mouse was last moved to.
+    pub fn cursor(&mut self) -> anyhow::Result<String> {
+        self.screenshot()?;
+        let state = self.cx.update(|cx| cx.debug_state());
+        Ok(state["windows"][0]["cursor_style"].as_str().unwrap_or("Arrow").to_string())
+    }
+
     pub fn screenshot(&mut self) -> anyhow::Result<RgbaImage> {
         self.cx.run_until_parked();
         self.cx.update_window(self.window, |_, window, cx| window.draw(cx).clear(cx))?;

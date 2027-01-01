@@ -15,7 +15,7 @@ use gpui_component::{
     ActiveTheme, Root, TitleBar, WindowExt,
     button::ButtonVariants,
     input::{InputEvent, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::DropdownMenu,
     notification::Notification,
     scroll::ScrollableElement,
 };
@@ -23,7 +23,8 @@ use roomio_core::{Command, OpeningKind, Project, Pt, pt};
 use roomio_io::Up;
 use roomio_store::{Entry, Settings, SettingsFile, Store, Theme};
 use roomio_ui::{
-    IconName, Section, Segmented, ToolButton, button, chrome, hint, input, palette, space, text,
+    IconName, Section, Segmented, ToolButton, button, check_item, chrome, hint, input, menu_item,
+    palette, space, text,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -408,7 +409,7 @@ impl Workspace {
                         let item =
                         |label: &'static str, f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
                             let this = this.clone();
-                            PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                            menu_item(label).on_click(move |_, window, cx| {
                                 this.update(cx, |t, cx| f(t, window, cx))
                             })
                         };
@@ -429,17 +430,15 @@ impl Workspace {
             .dropdown_menu(move |mut menu, _, _| {
                 for (id, name) in floors.iter().rev().cloned() {
                     let this = this.clone();
-                    menu = menu.item(PopupMenuItem::new(name).checked(id == current).on_click(
-                        move |_, _, cx| {
-                            this.update(cx, |t, cx| {
-                                t.editor.set_floor(id);
-                                cx.notify();
-                            })
-                        },
-                    ));
+                    menu = menu.item(check_item(name, id == current).on_click(move |_, _, cx| {
+                        this.update(cx, |t, cx| {
+                            t.editor.set_floor(id);
+                            cx.notify();
+                        })
+                    }));
                 }
                 let this = this.clone();
-                menu.separator().item(PopupMenuItem::new("Add floor").on_click(move |_, _, cx| {
+                menu.separator().item(check_item("Add floor", false).on_click(move |_, _, cx| {
                     this.update(cx, |t, cx| {
                         let add = Command::AddFloor { name: None, height: None };
                         if let Some(id) = t.editor.commit(vec![add]).first() {
@@ -595,7 +594,7 @@ impl Workspace {
         let import = button("import").label("Import…").dropdown_menu(move |menu, _, _| {
             let item = |label: &'static str, up: Up| {
                 let this = this.clone();
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                menu_item(label).on_click(move |_, window, cx| {
                     this.update(cx, |t, cx| t.import_model(up, window, cx))
                 })
             };

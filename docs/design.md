@@ -12,6 +12,8 @@ and tape-measure yellow for the one thing you are holding.
 - **4 px rhythm** through `space::*`; control heights through `chrome::*`.
 - **Controls are 32 px high** (`chrome::CONTROL`). Make them with `roomio_ui::button` and
   `roomio_ui::input`, not with `gpui-component` directly.
+- **A hand cursor means "click me"**. `gpui-component` shows an arrow instead, so also use
+  `roomio_ui::switch`, `menu_item` and `check_item`, and `.cursor_pointer()` on your own.
 - **Words**: buttons say what happens ("Save version"), hints say what to do
   next ("Click to place the first corner").
 - Generic controls come from `gpui-component`; `set_dark` maps our palette on

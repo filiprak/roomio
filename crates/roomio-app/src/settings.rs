@@ -5,10 +5,10 @@ use gpui::{
     AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
     Subscription, Window, div,
 };
-use gpui_component::{WindowExt, switch::Switch};
+use gpui_component::WindowExt;
 use roomio_core::{Command, UnitSystem};
 use roomio_store::{Settings, Theme};
-use roomio_ui::{Segmented, chrome, field, hint, space, text};
+use roomio_ui::{Segmented, chrome, field, hint, space, switch, text};
 
 struct SettingsView {
     workspace: Entity<Workspace>,
@@ -28,7 +28,7 @@ impl Render for SettingsView {
             },
         );
         let this = self.workspace.clone();
-        let grid = Switch::new("grid").checked(grid).on_click(move |on, window, cx| {
+        let grid = switch("grid").checked(grid).on_click(move |on, window, cx| {
             this.update(cx, |w, cx| w.change_settings(|s| s.grid = *on, window, cx));
         });
         let this = self.workspace.clone();

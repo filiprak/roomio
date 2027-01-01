@@ -6,7 +6,6 @@ use gpui_component::{
     button::ButtonVariants,
     input::InputState,
     slider::{Slider, SliderState},
-    switch::Switch,
 };
 use roomio_ui::*;
 
@@ -128,7 +127,7 @@ impl Render for Gallery {
                             .child(field("Sun height", Slider::new(&self.sun), cx))
                             .child(field(
                                 "Load-bearing",
-                                Switch::new("on").checked(self.on).on_click(cx.listener(
+                                switch("on").checked(self.on).on_click(cx.listener(
                                     |this, v: &bool, _, cx| {
                                         this.on = *v;
                                         cx.notify();
