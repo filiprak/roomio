@@ -15,7 +15,7 @@ struct Lamp {
     center: vec4f,
     // w: how steep up or down light leaves the shade freely; 1 without a shade
     light: vec4f,
-    // The room it is in
+    // Box around the room it is in; low.w: id of the room, -1 if in none
     low: vec4f,
     high: vec4f,
 }

@@ -3,7 +3,7 @@
 use crate::{Library, Model3d, Surface};
 use glam::{Mat4, Quat, Vec3};
 use roomio_core::solid::{self, Mesh, Role};
-use roomio_core::{Id, Item, Layout, Material, Project, Sun, Surroundings};
+use roomio_core::{Floor, Id, Item, Layout, Material, Opening, Project, Pt, Sun, Surroundings};
 use std::f32::consts::PI;
 use std::sync::Arc;
 
@@ -46,8 +46,22 @@ pub struct Lamp {
     /// How steep up or down light has to go to leave the shade freely, as the
     /// sine of the angle; 1 if there is no shade.
     pub opening: f32,
-    /// Box around the room it is in.
-    pub room: (Vec3, Vec3),
+    /// The room it is in, and a box around that.
+    pub room: Option<Id>,
+    pub bounds: (Vec3, Vec3),
+}
+
+/// The space that an opening cuts out of a wall, which belongs to no room.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gap {
+    pub center: Vec3,
+    /// Level unit vectors along the wall and through it, to its left side.
+    pub along: Vec3,
+    pub through: Vec3,
+    /// Half its size along the wall, up, and through the wall.
+    pub half: Vec3,
+    /// The rooms to the left and right of the wall.
+    pub rooms: [Option<Id>; 2],
 }
 
 /// Metres, y up. The plan's x and y become x and z.
@@ -58,6 +72,7 @@ pub struct Scene {
     pub surroundings: Surroundings,
     /// Those that are on.
     pub lamps: Vec<Lamp>,
+    pub gaps: Vec<Gap>,
     /// Box around everything; zero when there is nothing.
     pub min: Vec3,
     pub max: Vec3,
@@ -73,6 +88,7 @@ impl Scene {
     ) -> Self {
         let mut draws = Vec::new();
         let mut lamps = Vec::new();
+        let mut gaps = Vec::new();
         for floor in &project.floors {
             let base = Vec3::Y * (project.floor_elevation(floor.id) / 1000.0) as f32;
             let layout = Layout::of(floor);
@@ -98,7 +114,8 @@ impl Scene {
                     lamp: false,
                 });
             }
-            let rooms: Vec<(Vec3, Vec3)> = layout
+            gaps.extend(floor.openings.iter().filter_map(|o| gap(floor, &layout, o, base)));
+            let rooms: Vec<(Id, Vec3, Vec3)> = layout
                 .rooms
                 .iter()
                 .map(|room| {
@@ -110,7 +127,7 @@ impl Scene {
                         });
                     let top = Vec3::Y * (floor.height / 1000.0) as f32;
                     let edge = Vec3::splat(0.03); // the surfaces of the room as well
-                    (base + low - edge, base + high + top + edge)
+                    (room.id, base + low - edge, base + high + top + edge)
                 })
                 .collect();
             for item in &floor.items {
@@ -147,7 +164,7 @@ impl Scene {
         if draws.is_empty() {
             (min, max) = (Vec3::ZERO, Vec3::ZERO);
         }
-        Self { draws, sun: project.sun, surroundings: project.surroundings, lamps, min, max }
+        Self { draws, sun: project.sun, surroundings: project.surroundings, lamps, gaps, min, max }
     }
 
     /// One model by itself, for its picture in the library.
@@ -168,6 +185,7 @@ impl Scene {
             sun: Sun::default(),
             surroundings: Surroundings::default(),
             lamps: Vec::new(),
+            gaps: Vec::new(),
             min: Vec3::new(-w / 2.0, 0.0, -d / 2.0),
             max: Vec3::new(w / 2.0, h, d / 2.0),
         }
@@ -233,7 +251,7 @@ impl Scene {
 
 /// Makes a lamp of the `lumens` given by the parts of a model that glow, or by
 /// all of it. They glow just as much as its light.
-fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Vec3, Vec3)]) -> Option<Lamp> {
+fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Id, Vec3, Vec3)]) -> Option<Lamp> {
     let any = draws.iter().any(|d| d.surface.emissive != [0.0; 3]);
     let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
     let mut color = Vec3::ZERO;
@@ -266,10 +284,30 @@ fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Vec3, Vec3)]) -> Option<Lamp>
     let center = (low + high) / 2.0;
     let opening = if shaded { size.y / size.y.hypot(size.x.max(size.z)) } else { 1.0 };
     let inside =
-        |(low, high): &&(Vec3, Vec3)| center.cmpge(*low).all() && center.cmple(*high).all();
+        |(_, low, high): &&(Id, Vec3, Vec3)| center.cmpge(*low).all() && center.cmple(*high).all();
     let all = (Vec3::splat(f32::MIN), Vec3::splat(f32::MAX));
-    let room = rooms.iter().find(inside).copied().unwrap_or(all);
-    Some(Lamp { center, radius, light, opening, room })
+    let (room, bounds) = match rooms.iter().find(inside) {
+        Some(&(id, low, high)) => (Some(id), (low, high)),
+        None => (None, all),
+    };
+    Some(Lamp { center, radius, light, opening, room, bounds })
+}
+
+fn gap(floor: &Floor, layout: &Layout, o: &Opening, base: Vec3) -> Option<Gap> {
+    let wall = floor.wall(o.wall)?;
+    let piece = layout
+        .pieces
+        .iter()
+        .find(|p| p.wall == wall.id && p.from <= o.offset && o.offset <= p.to)?;
+    let level = |p: Pt| Vec3::new(p.x as f32, 0.0, p.y as f32);
+    let middle = Vec3::Y * (o.sill + o.height / 2.0) as f32;
+    Some(Gap {
+        center: base + (level(wall.at(o.offset)) + middle) / 1e3,
+        along: level(wall.dir()),
+        through: level(wall.dir().perp()),
+        half: Vec3::new(o.width as f32, o.height as f32, wall.thickness as f32) / 2e3,
+        rooms: [piece.left.room, piece.right.room],
+    })
 }
 
 /// Distance along a ray to the front of a triangle (Möller and Trumbore).

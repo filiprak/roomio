@@ -2,7 +2,7 @@
 //! multisampling, then tone mapping into a [`Frame`].
 
 use crate::develop::{Develop, Exposure};
-use crate::lamp::lamps;
+use crate::lamp::{gaps, lamps};
 use crate::outline::{self, LineVertex};
 use crate::outside;
 use crate::{Camera, Frame, Gpu, Lightmap, Target};
@@ -216,7 +216,12 @@ impl Renderer {
         let fragment = wgpu::ShaderStages::FRAGMENT;
         let scene_layout = layout(
             "scene",
-            &[entry(0, both, uniform), entry(1, both, storage), entry(2, fragment, storage)],
+            &[
+                entry(0, both, uniform),
+                entry(1, both, storage),
+                entry(2, fragment, storage),
+                entry(3, fragment, storage),
+            ],
         );
         let comparison = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison);
         let filtering = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
@@ -462,6 +467,11 @@ impl Renderer {
             contents: bytemuck::cast_slice(&lamps(scene)),
             usage: wgpu::BufferUsages::STORAGE,
         });
+        let gaps = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("gaps"),
+            contents: bytemuck::cast_slice(&gaps(scene)),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
         let scene_bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene"),
             layout: &self.scene_layout,
@@ -469,6 +479,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: lamps.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: gaps.as_entire_binding() },
             ],
         });
 

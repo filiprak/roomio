@@ -27,9 +27,21 @@ struct Instance {
     emissive: vec4f,
 }
 
+/// The space that an opening cuts out of a wall.
+struct Gap {
+    // w: half its height
+    center: vec4f,
+    // Level directions along the wall and through it, to its left side; w: half its size
+    along: vec4f,
+    through: vec4f,
+    // Ids of the rooms to the left and right, -1 if there is none
+    rooms: vec4f,
+}
+
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
 @group(0) @binding(2) var<storage, read> lamps: array<Lamp>;
+@group(0) @binding(3) var<storage, read> gaps: array<Gap>;
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
 // Light that arrives at each spot, except straight from the sun
@@ -144,12 +156,48 @@ fn ambient(d: vec3f, blur: f32) -> vec3f {
     return mix(g.below.rgb, g.above.rgb, smoothstep(-soft, soft, d.y));
 }
 
-/// Light of the lamps in the room, for a quick look without shadows.
-fn lamplight(p: vec3f, n: vec3f) -> vec3f {
+const NO_GAP = vec2f(-1.0, 0.0);
+
+/// The opening a point is in, with how far it is through the wall: from 0 on
+/// the right to 1 on the left. The index is negative if it is in none.
+fn find_gap(p: vec3f) -> vec2f {
+    for (var i = 0u; i < arrayLength(&gaps); i++) {
+        let gap = gaps[i];
+        let d = p - gap.center.xyz;
+        let at = vec3f(dot(d, gap.along.xyz), d.y, dot(d, gap.through.xyz));
+        // Its own surfaces count, and frames that stick out of the wall.
+        let half = vec3f(gap.along.w, gap.center.w, gap.through.w) + vec3f(0.002, 0.002, 0.015);
+        if all(abs(at) <= half) {
+            return vec2f(f32(i), clamp(at.z / gap.through.w * 0.5 + 0.5, 0.0, 1.0));
+        }
+    }
+    return NO_GAP;
+}
+
+/// How much of a lamp arrives in an opening. From one side to the other, the
+/// lamps of one room make way for those of the next.
+fn share_in_gap(l: Lamp, rooms: vec2f, left: f32) -> f32 {
+    let room = l.low.w;
+    if room < 0.0 {
+        return 1.0;
+    }
+    let parts = select(vec2f(left, 1.0 - left), vec2f(1.0), rooms.yx < vec2f(0.0));
+    return min(dot(parts, vec2f(rooms == vec2f(room))), 1.0);
+}
+
+/// Light of the lamps in the room, for a quick look without shadows. The `gap`
+/// comes from `find_gap`.
+fn lamplight(p: vec3f, n: vec3f, gap: vec2f) -> vec3f {
     var light = vec3f(0.0);
     for (var i = 0u; i < arrayLength(&lamps); i++) {
         let l = lamps[i];
-        if any(p < l.low.xyz) || any(p > l.high.xyz) {
+        var share = 1.0;
+        if gap.x >= 0.0 {
+            share = share_in_gap(l, gaps[u32(gap.x)].rooms.xy, gap.y);
+        } else if any(p < l.low.xyz) || any(p > l.high.xyz) {
+            share = 0.0;
+        }
+        if share == 0.0 {
             continue;
         }
         let to = l.center.xyz - p;
@@ -157,12 +205,12 @@ fn lamplight(p: vec3f, n: vec3f) -> vec3f {
         // Some light comes back from the other walls.
         let facing = max(dot(n, to) / distance, 0.0) + 0.12;
         let size = l.center.w * l.center.w / (distance * distance);
-        light += l.light.rgb * lamp_spread(l, to / distance) * facing * size;
+        light += l.light.rgb * lamp_spread(l, to / distance) * facing * size * share;
     }
     return light;
 }
 
-fn shade(in: Varying, base: vec3f) -> vec3f {
+fn shade(in: Varying, base: vec3f, gap: vec2f) -> vec3f {
     let inst = instances[in.instance];
     let n = normalize(in.normal);
     let v = normalize(g.eye.xyz - in.world);
@@ -179,7 +227,7 @@ fn shade(in: Varying, base: vec3f) -> vec3f {
     let around = baked(in);
     var diffuse = around;
     if !is_lit {
-        diffuse = ambient(n, 1.0) + lamplight(in.world, n);
+        diffuse = ambient(n, 1.0) + lamplight(in.world, n, gap);
     }
     light += diffuse * base * (1.0 - metal);
     let a = vec4f(-1.0, -0.0275, -0.572, 0.022) * rough + vec4f(1.0, 0.0425, 1.04, -0.04);
@@ -205,7 +253,11 @@ fn fs_main(in: Varying) -> @location(0) vec4f {
         discard;
     }
     let base = inst.color.rgb * texel.rgb;
-    return vec4f(shade(in, base), glow(in));
+    var gap = NO_GAP;
+    if g.lines.w < 0.5 {
+        gap = find_gap(in.world);
+    }
+    return vec4f(shade(in, base, gap), glow(in));
 }
 
 @fragment
@@ -219,7 +271,8 @@ fn fs_glass(in: Varying) -> @location(0) vec4f {
     // Smooth panes do not scatter light, and inside they mirror the room.
     let is_lit = g.lines.w > 0.5;
     let pane = is_lit && inst.params.x < 0.15;
-    let own = select(shade(in, inst.color.rgb * texel.rgb) * inst.color.a, vec3f(0.0), pane);
+    // Lamps would turn the panes of windows into fog, so no gap here.
+    let own = select(shade(in, inst.color.rgb * texel.rgb, NO_GAP) * inst.color.a, vec3f(0.0), pane);
     let outside = outside(reflect(-v, n), g.sun.xyz, 3.0) * g.photo.x;
     let image = select(outside, in.average, is_lit && g.backdrop.w > 0.5);
     return vec4f(own + image * mirror, alpha);
