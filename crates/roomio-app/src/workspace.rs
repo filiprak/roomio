@@ -23,8 +23,8 @@ use roomio_core::{Command, OpeningKind, Project, Pt, pt};
 use roomio_io::Up;
 use roomio_store::{Entry, Settings, SettingsFile, Store, Theme};
 use roomio_ui::{
-    IconName, Section, Segmented, ToolButton, button, check_item, chrome, hint, input, menu_item,
-    palette, space, text,
+    IconName, Section, Segmented, ToolButton, app_icon, button, check_item, chrome, hint, input,
+    menu_item, palette, space, text,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -395,7 +395,7 @@ impl Workspace {
 
     // Parts of the window
 
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let (can_undo, can_redo) = self.editor.store.can_step().unwrap_or_default();
         let project = self.editor.project();
@@ -463,6 +463,7 @@ impl Workspace {
                 .flex_1()
                 .items_center()
                 .gap(space::XS)
+                .child(app_icon(window))
                 .child(menu)
                 .child(floor_menu)
                 .child(
@@ -909,7 +910,7 @@ impl Render for Workspace {
             .text_color(p.ink)
             .text_size(text::BODY)
             .font_family(cx.theme().font_family.clone())
-            .child(self.title_bar(cx))
+            .child(self.title_bar(window, cx))
             .child(
                 div()
                     .flex()

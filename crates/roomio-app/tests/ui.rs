@@ -325,19 +325,19 @@ fn shows_a_hand_over_what_can_be_clicked() {
         app.off.cursor().unwrap()
     };
     assert_eq!(cursor(&mut app, 300.0, 200.0), "Arrow", "the plan");
-    assert_eq!(cursor(&mut app, 60.0, 24.0), "PointingHand", "a button");
+    assert_eq!(cursor(&mut app, 88.0, 24.0), "PointingHand", "a button");
 
-    app.click(60.0, 24.0);
+    app.click(88.0, 24.0);
     app.settle();
     app.shot("menu");
-    assert_eq!(cursor(&mut app, 60.0, 70.0), "PointingHand", "a menu row");
-    assert_eq!(cursor(&mut app, 150.0, 70.0), "PointingHand", "the end of a menu row");
+    assert_eq!(cursor(&mut app, 88.0, 70.0), "PointingHand", "a menu row");
+    assert_eq!(cursor(&mut app, 178.0, 70.0), "PointingHand", "the end of a menu row");
     app.key("escape", Modifiers::default());
 
-    app.click(150.0, 24.0);
+    app.click(178.0, 24.0);
     app.settle();
     app.shot("floors");
-    assert_eq!(cursor(&mut app, 136.0, 70.0), "PointingHand", "the check mark of a row");
+    assert_eq!(cursor(&mut app, 164.0, 70.0), "PointingHand", "the check mark of a row");
     app.key("escape", Modifiers::default());
 
     app.key(",", Modifiers { control: true, ..Default::default() });

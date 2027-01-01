@@ -3,9 +3,9 @@
 
 use crate::{chrome, palette, space, text};
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, rems,
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Image, ImageFormat,
+    InteractiveElement, IntoElement, ParentElement, Rems, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, rems,
 };
 use gpui_component::{
     Icon, IconNamed, Sizable,
@@ -15,9 +15,25 @@ use gpui_component::{
     switch::Switch,
     tooltip::Tooltip,
 };
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    sync::{Arc, LazyLock},
+};
 
 type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// The program's icon, for the title bar.
+pub fn app_icon(window: &Window) -> impl IntoElement {
+    type Png = LazyLock<Arc<Image>>;
+    fn png(bytes: &[u8]) -> Arc<Image> {
+        Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+    }
+    static SMALL: Png = LazyLock::new(|| png(include_bytes!("../assets/icon-32.png")));
+    static LARGE: Png = LazyLock::new(|| png(include_bytes!("../assets/icon-64.png")));
+    // Shrinking an image by more than half makes its edges ragged.
+    let icon = if window.scale_factor() > 1.25 { &LARGE } else { &SMALL };
+    img((*icon).clone()).size(chrome::APP_ICON).flex_none()
+}
 
 /// A button of the height all controls share.
 pub fn button(id: impl Into<ElementId>) -> Button {
