@@ -262,8 +262,8 @@ fn run(action: Action) -> Result<Output> {
         Action::Render { .. } => picture::render(action),
         Action::Undo { file, steps } => step(&file, steps, "Undone", Store::undo),
         Action::Redo { file, steps } => step(&file, steps, "Redone", Store::redo),
-        Action::Settings { theme, grid, outlines, realistic } => {
-            settings(theme, grid, outlines, realistic)
+        Action::Settings { theme, grid, outlines, realistic, light_resolution } => {
+            settings(theme, grid, outlines, realistic, light_resolution)
         }
         Action::Version(action) => version(action),
     }
@@ -274,10 +274,12 @@ fn settings(
     grid: Option<bool>,
     outlines: Option<bool>,
     realistic: Option<bool>,
+    light_resolution: Option<u32>,
 ) -> Result<Output> {
     let file = SettingsFile::user();
     let switches = [grid, outlines, realistic];
-    let settings = if theme.is_none() && switches.iter().all(Option::is_none) {
+    let untouched = theme.is_none() && light_resolution.is_none();
+    let settings = if untouched && switches.iter().all(Option::is_none) {
         file.load()?
     } else {
         file.update(|s| {
@@ -290,6 +292,7 @@ fn settings(
             s.grid = grid.unwrap_or(s.grid);
             s.outlines = outlines.unwrap_or(s.outlines);
             s.realistic = realistic.unwrap_or(s.realistic);
+            s.light_resolution = light_resolution.unwrap_or(s.light_resolution);
         })?
     };
     say(text::settings(&settings), serde_json::to_value(&settings)?)

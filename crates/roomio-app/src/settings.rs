@@ -3,12 +3,15 @@
 use crate::workspace::Workspace;
 use gpui::{
     AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::WindowExt;
 use roomio_core::{Command, UnitSystem};
 use roomio_store::{Settings, Theme};
 use roomio_ui::{Segmented, chrome, field, hint, space, switch, text};
+
+/// Choices for the resolution of realistic light, in percent.
+const RESOLUTIONS: [u32; 4] = [25, 50, 75, 100];
 
 struct SettingsView {
     workspace: Entity<Workspace>,
@@ -18,7 +21,8 @@ struct SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = self.workspace.read(cx);
-        let Settings { theme, grid, outlines, realistic } = workspace.settings.clone();
+        let Settings { theme, grid, outlines, realistic, light_resolution } =
+            workspace.settings.clone();
         let units = workspace.editor.project().units;
         let this = self.workspace.clone();
         let theme = Segmented::new("theme", ["Light", "Dark"], theme as usize).fill().on_select(
@@ -36,9 +40,23 @@ impl Render for SettingsView {
             this.update(cx, |w, cx| w.change_settings(|s| s.outlines = *on, window, cx));
         });
         let this = self.workspace.clone();
-        let realistic = switch("realistic").checked(realistic).on_click(move |on, window, cx| {
-            this.update(cx, |w, cx| w.change_settings(|s| s.realistic = *on, window, cx));
+        // The command line also takes values in between, which select nothing here.
+        let chosen = RESOLUTIONS.iter().position(|r| *r == light_resolution);
+        let resolution = Segmented::new(
+            "light-resolution",
+            RESOLUTIONS.map(|r| format!("{r}%")),
+            chosen.unwrap_or(usize::MAX),
+        )
+        .fill()
+        .on_select(move |i, window, cx| {
+            let change = |s: &mut Settings| s.light_resolution = RESOLUTIONS[i];
+            this.update(cx, |w, cx| w.change_settings(change, window, cx));
         });
+        let this = self.workspace.clone();
+        let realistic_light =
+            switch("realistic").checked(realistic).on_click(move |on, window, cx| {
+                this.update(cx, |w, cx| w.change_settings(|s| s.realistic = *on, window, cx));
+            });
         let this = self.workspace.clone();
         let units = Segmented::new("units", ["Metric", "Imperial"], units as usize)
             .fill()
@@ -59,7 +77,13 @@ impl Render for SettingsView {
                     .child(field("Theme", theme, cx))
                     .child(field("Snap to grid", grid, cx))
                     .child(field("3D outlines", outlines, cx))
-                    .child(field("Realistic light", realistic, cx)),
+                    .child(field("Realistic light", realistic_light, cx))
+                    .when(realistic, |d| {
+                        d.child(field("Light resolution", resolution, cx)).child(hint(
+                            "Lower is faster, but still views in 3D are less sharp.",
+                            cx,
+                        ))
+                    }),
             )
             .child(
                 group("This project")

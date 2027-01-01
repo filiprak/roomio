@@ -23,11 +23,20 @@ pub struct Settings {
     pub outlines: bool,
     /// The 3D view follows the light as it bounces while nothing moves.
     pub realistic: bool,
+    /// Percent of the pixels along each side of the 3D view for which that
+    /// light is followed. Less is faster and softer.
+    pub light_resolution: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: Theme::Light, grid: true, outlines: false, realistic: false }
+        Self {
+            theme: Theme::Light,
+            grid: true,
+            outlines: false,
+            realistic: false,
+            light_resolution: 100,
+        }
     }
 }
 

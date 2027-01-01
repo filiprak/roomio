@@ -197,6 +197,10 @@ pub enum Action {
         /// Follow the light as it bounces while the 3D view is still
         #[arg(long)]
         realistic: Option<bool>,
+        /// Percent of the width and height of the 3D view at which that light
+        /// is followed, 25 to 100; less is faster but not as sharp
+        #[arg(long, value_parser = clap::value_parser!(u32).range(25..=100))]
+        light_resolution: Option<u32>,
     },
     /// Name, list and restore versions
     #[command(subcommand)]

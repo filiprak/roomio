@@ -83,10 +83,11 @@ pub fn settings(s: &Settings) -> String {
     };
     let on = |v| if v { "on" } else { "off" };
     format!(
-        "Theme: {theme}\nSnap to grid: {}\n3D outlines: {}\nRealistic light: {}",
+        "Theme: {theme}\nSnap to grid: {}\n3D outlines: {}\nRealistic light: {}\nLight resolution: {}%",
         on(s.grid),
         on(s.outlines),
         on(s.realistic),
+        s.light_resolution,
     )
 }
 

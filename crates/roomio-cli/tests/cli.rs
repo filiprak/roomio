@@ -257,13 +257,16 @@ fn remembers_settings() {
         serde_json::from_slice(&out.stdout).unwrap()
     };
     let fresh = serde_json::json!(
-        { "theme": "light", "grid": true, "outlines": false, "realistic": false });
+        { "theme": "light", "grid": true, "outlines": false, "realistic": false,
+          "light_resolution": 100 });
     assert_eq!(run(&[]), fresh);
     run(&["--theme", "dark"]);
     run(&["--grid", "false"]);
     run(&["--outlines", "true"]);
     run(&["--realistic", "true"]);
+    run(&["--light-resolution", "50"]);
     let changed = serde_json::json!(
-        { "theme": "dark", "grid": false, "outlines": true, "realistic": true });
+        { "theme": "dark", "grid": false, "outlines": true, "realistic": true,
+          "light_resolution": 50 });
     assert_eq!(run(&[]), changed);
 }

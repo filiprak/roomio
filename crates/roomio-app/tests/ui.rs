@@ -34,6 +34,8 @@ const LAMP_MODEL: (f32, f32) = (150.0, 600.0);
 
 /// In the settings dialog.
 const DARK_BUTTON: (f32, f32) = (760.0, 178.0);
+/// There while realistic light is on.
+const QUARTER_BUTTON: (f32, f32) = (590.0, 312.0);
 const IMPERIAL_BUTTON: (f32, f32) = (760.0, 349.0);
 
 struct App {
@@ -334,6 +336,46 @@ fn light_gets_realistic_while_nothing_moves() {
     app.shot("realistic");
     app.keys("l");
     assert!(wait(&mut app, &|i| middle(i) == before), "and can be switched off at any time");
+}
+
+#[test]
+fn realistic_light_can_have_a_lower_resolution() {
+    let mut app = App::start(include_str!("../../../examples/apartment.json"));
+    app.keys("3");
+    app.settle();
+    app.keys("l");
+    app.key(",", Modifiers { control: true, ..Default::default() });
+    app.settle();
+    app.shot("settings-resolution");
+    app.click(QUARTER_BUTTON.0, QUARTER_BUTTON.1);
+    assert_eq!(app.settings().load().unwrap().light_resolution, 25);
+    app.settle();
+    app.shot("settings-quarter");
+    app.key("escape", Modifiers::default());
+
+    // Neighbouring pixels differ less in a picture that was made larger.
+    let detail = |app: &mut App| {
+        let image = app.off.screenshot().unwrap();
+        let (w, h) = image.dimensions();
+        let (xs, ys) = (w / 4..w * 3 / 4, h / 4..h * 3 / 4);
+        let step = |x, y| {
+            let [a, b] = [x, x + 1].map(|x| image.get_pixel(x, y).0[1]);
+            a.abs_diff(b) as u64
+        };
+        ys.flat_map(|y| xs.clone().map(move |x| (x, y))).map(|(x, y)| step(x, y)).sum::<u64>()
+    };
+    let wait = |app: &mut App, done: &dyn Fn(u64) -> bool| {
+        (0..400).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            done(detail(app))
+        })
+    };
+    app.keys("l");
+    app.settle();
+    let sharp = detail(&mut app);
+    app.keys("l");
+    assert!(wait(&mut app, &|d| d < sharp * 3 / 4), "the still view is coarser");
+    app.shot("quarter");
 }
 
 #[test]

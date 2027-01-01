@@ -29,13 +29,16 @@ pub struct Job {
     pub floor: Id,
     pub camera: Camera,
     pub options: Options,
+    /// Percent of the width and height at which light is followed through a
+    /// view that is still.
+    pub light_resolution: u32,
 }
 
 impl PartialEq for Job {
     fn eq(&self, o: &Self) -> bool {
         Arc::ptr_eq(&self.project, &o.project)
             && (self.floor, self.camera) == (o.floor, o.camera)
-            && self.options == o.options
+            && (&self.options, self.light_resolution) == (&o.options, o.light_resolution)
     }
 }
 
@@ -151,6 +154,7 @@ impl Engine {
                         scene: scene.clone(),
                         camera: job.camera,
                         options: job.options.clone(),
+                        resolution: job.light_resolution,
                         started: false,
                         shown: 0,
                     });
@@ -191,6 +195,8 @@ struct Light {
     scene: Arc<Scene>,
     camera: Camera,
     options: Options,
+    /// Percent of the width and height for the picture of exactly this view.
+    resolution: u32,
     started: bool,
     /// Light paths per pixel in the last picture that was sent.
     shown: u32,
@@ -225,7 +231,10 @@ impl Light {
             let frame = renderer.render(scene, &self.camera, o)?;
             return Ok((Some(frame), Some(self)));
         }
-        let samples = tracer.refine(scene, &self.camera, o, ENOUGH, TURN)?;
+        // Only here: light on the surfaces does not depend on the size of the view.
+        let part = |pixels: u32| (pixels * self.resolution.clamp(10, 100) / 100).max(1);
+        let small = Options { width: part(o.width), height: part(o.height), ..o.clone() };
+        let samples = tracer.refine(scene, &self.camera, &small, ENOUGH, TURN)?;
         // The first few are noisier than what is there already.
         if samples < (self.shown + self.shown / 2).clamp(16, ENOUGH) {
             return Ok((None, Some(self)));

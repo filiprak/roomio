@@ -237,6 +237,7 @@ impl Workspace {
                 outlines: if self.settings.outlines { OUTLINE * scale } else { 0.0 },
                 lit: self.settings.realistic,
             },
+            light_resolution: self.settings.light_resolution,
         };
         if self.viewport.asked.as_ref() != Some(&job)
             && let Some(engine) = &self.viewport.engine
