@@ -15,6 +15,7 @@ pub fn models() -> &'static [Model] {
             size,
             asset: format!("{BUILTIN}{key}.glb"),
             light: None,
+            hangs: false,
         };
         vec![
             m("sofa", "Three-seat sofa", "Seating", [2100.0, 900.0, 800.0]),
@@ -22,6 +23,16 @@ pub fn models() -> &'static [Model] {
             Model {
                 light: Some(1000.0),
                 ..m("floor-lamp", "Floor lamp", "Lamps", [440.0, 440.0, 1600.0])
+            },
+            Model {
+                light: Some(1500.0),
+                hangs: true,
+                ..m("ceiling-lamp", "Ceiling lamp", "Lamps", [410.0, 410.0, 70.0])
+            },
+            Model {
+                light: Some(1000.0),
+                hangs: true,
+                ..m("pendant-lamp", "Pendant lamp", "Lamps", [300.0, 300.0, 1000.0])
             },
         ]
     });

@@ -154,6 +154,43 @@ fn floor_lamp() -> anyhow::Result<Model3d> {
     Model3d::new(vec![(stand, metal), (shade, glow)])
 }
 
+/// White glass with a light in it.
+fn opal() -> Surface {
+    Surface { emissive: [1.0, 0.89, 0.78], ..paint("glass", [0.85, 0.84, 0.82], 0.25, 0.0) }
+}
+
+fn ceiling_lamp() -> anyhow::Result<Model3d> {
+    let (mut glass, mut ring) = (Mesh::default(), Mesh::default());
+    turned(&mut glass, &[(0.0, 0.0), (0.185, 0.0), (0.196, 0.004), (0.2, 0.014), (0.2, 0.05)]);
+    turned(&mut ring, &[(0.2, 0.045), (0.205, 0.045), (0.205, 0.068), (0.0, 0.07)]);
+    let metal = paint("ring", [0.75, 0.74, 0.72], 0.5, 0.0);
+    Model3d::new(vec![(glass, opal()), (ring, metal)])
+}
+
+fn pendant_lamp() -> anyhow::Result<Model3d> {
+    const R: f32 = 0.15;
+    let mut globe = Mesh::default();
+    let arc: Vec<(f32, f32)> = (0..=32)
+        .map(|i| (i as f32 / 32.0 * std::f32::consts::PI).sin_cos())
+        .map(|(s, c)| (s * R, R - c * R))
+        .collect();
+    turned(&mut globe, &arc);
+    for (p, n) in globe.positions.iter().zip(&mut globe.normals) {
+        *n = (Vec3::from(*p) - Vec3::Y * R).normalize().into();
+    }
+    let (mut holder, mut cord, mut canopy) = (Mesh::default(), Mesh::default(), Mesh::default());
+    turned(&mut holder, &[(0.035, 0.29), (0.035, 0.335), (0.022, 0.36), (0.0, 0.362)]);
+    turned(&mut cord, &[(0.004, 0.36), (0.004, 0.985)]);
+    turned(&mut canopy, &[(0.0, 0.97), (0.05, 0.972), (0.055, 1.0)]);
+    let metal = |name| paint(name, [0.02, 0.021, 0.023], 0.4, 0.5);
+    Model3d::new(vec![
+        (globe, opal()),
+        (holder, metal("holder")),
+        (cord, metal(roomio_io::CORD)),
+        (canopy, metal(roomio_io::CANOPY)),
+    ])
+}
+
 fn hash(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(374761393)
         ^ (y as u32).wrapping_mul(668265263)
@@ -234,7 +271,13 @@ fn tile() -> image::RgbImage {
 
 fn main() -> anyhow::Result<()> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    for (name, model) in [("sofa", sofa()?), ("table", table()?), ("floor-lamp", floor_lamp()?)] {
+    for (name, model) in [
+        ("sofa", sofa()?),
+        ("table", table()?),
+        ("floor-lamp", floor_lamp()?),
+        ("ceiling-lamp", ceiling_lamp()?),
+        ("pendant-lamp", pendant_lamp()?),
+    ] {
         println!("{name}: {:?} m, {} triangles", model.size, model.triangles());
         std::fs::write(dir.join(format!("{name}.glb")), glb::write_model(&model)?)?;
     }

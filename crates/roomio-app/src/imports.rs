@@ -41,9 +41,10 @@ impl Workspace {
         self.start_engine(cx);
         let backdrop = crate::viewport::backdrop(palette(cx).sunken);
         for asset in missing {
+            let hangs = self.editor.project().all_models().any(|m| m.hangs && m.asset == asset);
             self.previews.insert(asset.clone(), None);
             let file = self.editor.store.path().to_path_buf();
-            self.viewport.order(Preview { asset, file, backdrop });
+            self.viewport.order(Preview { asset, file, backdrop, hangs });
         }
     }
 

@@ -26,6 +26,7 @@ pub fn model(project: &Project, path: &Path, up: Up, scale: Option<f32>) -> Resu
         size: [w, d, h],
         asset: String::new(),
         light: model.glows().then_some(Model::LIGHT),
+        hangs: false,
     };
     Ok(Import { entry, data, extension: "glb" })
 }

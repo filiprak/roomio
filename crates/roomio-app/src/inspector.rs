@@ -493,6 +493,7 @@ impl Workspace {
         let has_override = item.material.is_some();
         let project = self.editor.project();
         let light = project.light(&item);
+        let elevation = if project.hangs(&item) { "Below ceiling" } else { "Above floor" };
         let usual = project.model(&item.model).and_then(|m| m.light).unwrap_or(Model::LIGHT);
         div()
             .child(
@@ -502,7 +503,7 @@ impl Workspace {
                     .child(self.row("Depth", Prop::ItemDepth, cx))
                     .child(self.row("Height", Prop::ItemHeight, cx))
                     .child(self.row("Rotation", Prop::ItemRotation, cx))
-                    .child(self.row("Above floor", Prop::ItemElevation, cx))
+                    .child(self.row(elevation, Prop::ItemElevation, cx))
                     .child(
                         div()
                             .flex()

@@ -27,6 +27,8 @@ const NIGHT_BUTTON: (f32, f32) = (1225.0, 710.0);
 /// The lamp in the living room, and where to switch it off.
 const LAMP: (f32, f32) = (106.0, 368.0);
 const SWITCH_BUTTON: (f32, f32) = (1060.0, 700.0);
+/// Above the table in the kitchen.
+const PENDANT: (f32, f32) = (421.0, 306.0);
 const FURNITURE_TOOL: (f32, f32) = (22.0, 310.0);
 const LAMP_MODEL: (f32, f32) = (150.0, 600.0);
 
@@ -289,6 +291,23 @@ fn lamps_can_be_placed_moved_and_switched() {
     app.click(LAMP_MODEL.0, LAMP_MODEL.1);
     app.click(600.0, 480.0);
     assert_eq!(lamps(&app).len(), before.len() + 1);
+    // The pendant hangs above the table, so it is what one gets there.
+    app.key("escape", Modifiers::default());
+    app.click(PENDANT.0, PENDANT.1);
+    app.shot("pendant");
+    let wheel = gpui::ScrollEvent {
+        position: at(LAMP_MODEL.0, LAMP_MODEL.1),
+        delta: gpui::ScrollDelta::Pixels(at(0.0, -900.0)),
+        ..Default::default()
+    };
+    app.off.input(wheel).unwrap();
+    app.settle();
+    app.shot("lamps");
+    app.drag(PENDANT, (PENDANT.0, PENDANT.1 + 40.0));
+    let items = app.saved().floors[0].items.clone();
+    let find = |model: &str| items.iter().find(|i| i.model == model).unwrap().at;
+    assert!(find("pendant-lamp").y > 2000.0, "{}", find("pendant-lamp").y);
+    assert_eq!(find("table").y, 1700.0);
 }
 
 #[test]

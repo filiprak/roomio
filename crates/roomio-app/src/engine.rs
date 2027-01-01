@@ -45,6 +45,8 @@ pub struct Preview {
     pub file: PathBuf,
     /// Linear light.
     pub backdrop: [f32; 3],
+    /// It is a model that one sees from below.
+    pub hangs: bool,
 }
 
 pub enum Picture {
@@ -244,7 +246,9 @@ fn preview(p: &Preview, renderer: &mut Renderer, library: &mut Library) -> Optio
     let scene = Scene::of_model(&*library.model(&p.asset, &fetch)?);
     let (width, height) = (384, 256);
     let mut orbit = Orbit::around(scene.center(), scene.radius_exact(), 1.5);
-    (orbit.yaw, orbit.pitch) = (-0.6, -0.4);
+    (orbit.yaw, orbit.pitch) = (-0.6, if p.hangs { 0.4 } else { -0.4 });
+    // The library cuts off a little at the edges, which tall things reach.
+    orbit.distance *= 1.12;
     let options = Options { width, height, backdrop: p.backdrop, ..Default::default() };
     renderer.render(&scene, &orbit.camera(), &options).ok()
 }

@@ -10,6 +10,8 @@ fn builtin(name: &str) -> Option<&'static [u8]> {
         "sofa.glb" => include_bytes!("../assets/sofa.glb"),
         "table.glb" => include_bytes!("../assets/table.glb"),
         "floor-lamp.glb" => include_bytes!("../assets/floor-lamp.glb"),
+        "ceiling-lamp.glb" => include_bytes!("../assets/ceiling-lamp.glb"),
+        "pendant-lamp.glb" => include_bytes!("../assets/pendant-lamp.glb"),
         "oak.png" => include_bytes!("../assets/oak.png"),
         "tile.png" => include_bytes!("../assets/tile.png"),
         _ => return None,

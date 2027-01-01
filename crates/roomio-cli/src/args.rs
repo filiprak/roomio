@@ -440,7 +440,8 @@ pub struct ItemLook {
     /// Width, depth and height, e.g. 2m,90cm,80cm
     #[arg(long)]
     pub size: Option<String>,
-    /// Height of the base above the floor
+    /// Height of the base above the floor; for hanging lamps, how far to let
+    /// them down from the ceiling
     #[arg(long)]
     pub elevation: Option<String>,
     #[arg(long)]

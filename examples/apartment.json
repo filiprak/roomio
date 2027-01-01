@@ -22,8 +22,8 @@
   {"op": "add_item", "model": "sofa", "at": [520, 1700], "rotation": 270, "material": "fabric-blue"},
   {"op": "add_item", "model": "table", "at": [7900, 1700], "rotation": 90},
   {"op": "add_item", "model": "floor-lamp", "at": [620, 3160], "light": 1400},
-  {"op": "add_item", "model": "floor-lamp", "at": [9100, 450]},
+  {"op": "add_item", "model": "pendant-lamp", "at": [7900, 1700]},
   {"op": "add_item", "model": "floor-lamp", "at": [450, 4950]},
-  {"op": "add_item", "model": "floor-lamp", "at": [4600, 7800]},
-  {"op": "add_item", "model": "floor-lamp", "at": [9100, 4950]}
+  {"op": "add_item", "model": "ceiling-lamp", "at": [5500, 6350]},
+  {"op": "add_item", "model": "ceiling-lamp", "at": [8150, 6350]}
 ]

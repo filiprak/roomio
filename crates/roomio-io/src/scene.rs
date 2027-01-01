@@ -31,6 +31,11 @@ pub struct Draw {
 /// open at the top and bottom.
 pub const SHADE: &str = "shade";
 
+/// Parts of a hanging model with these names reach up to the ceiling when it is
+/// let down: the cord gets longer, and the canopy stays at the top.
+pub const CORD: &str = "cord";
+pub const CANOPY: &str = "canopy";
+
 /// A ball of light.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lamp {
@@ -116,7 +121,13 @@ impl Scene {
                     .as_ref()
                     .map(|key| surface(project.material(key), library, fetch));
                 let first = draws.len();
-                item_draws(item, floor.id, base, model.as_deref(), replaced, &mut draws);
+                let (height, drop) = match project.hangs(item) {
+                    true => (floor.height - item.elevation - item.size[2], item.elevation),
+                    false => (item.elevation, 0.0),
+                };
+                let base = base + Vec3::Y * (height.max(0.0) / 1000.0) as f32;
+                let drop = (drop / 1000.0) as f32;
+                item_draws(item, floor.id, base, drop, model.as_deref(), replaced, &mut draws);
                 if let Some(lumens) = project.light(item) {
                     let lumens = if project.sun.lamps_are_on() { lumens } else { 0.0 };
                     lamps.extend(lamp(&mut draws[first..], lumens, &rooms));
@@ -298,6 +309,7 @@ fn item_draws(
     item: &Item,
     floor: Id,
     base: Vec3,
+    drop: f32,
     model: Option<&Model3d>,
     replaced: Option<Surface>,
     draws: &mut Vec<Draw>,
@@ -306,7 +318,7 @@ fn item_draws(
     let [w, d, h] = item.size.map(m);
     let place = Mat4::from_rotation_translation(
         Quat::from_rotation_y(-(item.rotation as f32).to_radians()),
-        base + Vec3::new(m(item.at.x), m(item.elevation), m(item.at.y)),
+        base + Vec3::new(m(item.at.x), 0.0, m(item.at.y)),
     );
     let mut push = |mesh, surface, transform| {
         draws.push(Draw {
@@ -338,6 +350,66 @@ fn item_draws(
             }
             _ => part.surface.clone(),
         };
-        push(part.mesh.clone(), surface, fit);
+        // How much higher than usual the ceiling is, in the size of the model.
+        let extra = drop * mh / h;
+        let reach = match part.surface.name.as_str() {
+            CANOPY => Mat4::from_translation(Vec3::Y * extra),
+            CORD => {
+                let heights = || part.mesh.positions.iter().map(|p| p[1]);
+                let low = heights().fold(f32::INFINITY, f32::min);
+                let long = (heights().fold(low, f32::max) - low).max(1e-4);
+                Mat4::from_translation(Vec3::Y * low)
+                    * Mat4::from_scale(Vec3::new(1.0, 1.0 + extra / long, 1.0))
+                    * Mat4::from_translation(Vec3::Y * -low)
+            }
+            _ => Mat4::IDENTITY,
+        };
+        push(part.mesh.clone(), surface, fit * reach);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roomio_core::{Command, Time};
+
+    /// Lowest and highest point of the only item.
+    fn heights(project: &Project) -> (f32, f32) {
+        let scene = Scene::build(project, None, &mut Library::default(), &|_| None);
+        let items = scene.draws.iter().filter(|d| d.kind == Kind::Item);
+        items
+            .flat_map(|d| {
+                d.mesh.positions.iter().map(|p| d.transform.transform_point3((*p).into()))
+            })
+            .fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)))
+    }
+
+    #[test]
+    fn lamps_hang_from_the_ceiling() {
+        let mut project = Project::new("Test");
+        let mut run = |commands: serde_json::Value| {
+            let commands: Vec<Command> = serde_json::from_value(commands).unwrap();
+            project.apply(&commands).unwrap();
+            heights(&project)
+        };
+        let close = |(a, b): (f32, f32), (c, d): (f32, f32)| {
+            assert!((a - c).abs() < 2e-3 && (b - d).abs() < 2e-3, "{a} {b}, not {c} {d}");
+        };
+        let lamp = serde_json::json!([{"op": "add_item", "model": "pendant-lamp", "at": [0, 0]}]);
+        close(run(lamp), (1.6, 2.6));
+        // Let down, the cord still reaches the ceiling.
+        close(
+            run(serde_json::json!([{"op": "update_item", "id": 2, "elevation": 300}])),
+            (1.3, 2.6),
+        );
+        // It moves together with the ceiling.
+        close(
+            run(serde_json::json!([{"op": "update_floor", "id": 1, "height": 3000}])),
+            (1.7, 3.0),
+        );
+        let night = Some(Time::Night.altitude());
+        project.apply(&[Command::SetSun { azimuth: None, altitude: night }]).unwrap();
+        let scene = Scene::build(&project, None, &mut Library::default(), &|_| None);
+        assert!((scene.lamps[0].center.y - 1.85).abs() < 0.01, "the globe shines");
     }
 }

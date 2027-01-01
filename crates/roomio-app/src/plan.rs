@@ -211,11 +211,15 @@ impl Drawing<'_> {
     }
 
     fn items(&mut self) {
-        for item in &self.editor.floor().items {
+        let project = self.editor.project();
+        // What hangs is above everything else.
+        let items = &self.editor.floor().items;
+        let (hanging, standing): (Vec<_>, Vec<_>) = items.iter().partition(|i| project.hangs(i));
+        for item in standing.into_iter().chain(hanging) {
             let selected = self.editor.selection == Some(item.id);
             let outline = self.all(&item.footprint());
             let line = if selected { self.p.accent_line } else { self.p.furniture_line };
-            if self.editor.project().light(item).is_some() {
+            if project.light(item).is_some() {
                 self.lamp(item, line, selected);
                 continue;
             }

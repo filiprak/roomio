@@ -395,7 +395,9 @@ impl Editor {
     pub fn hit(&self, p: Pt) -> Option<Id> {
         let reach = GRAB / self.view.scale;
         let floor = self.floor();
-        if let Some(item) = floor.items.iter().rev().find(|i| geom::contains(&i.footprint(), p)) {
+        let here = || floor.items.iter().rev().filter(|i| geom::contains(&i.footprint(), p));
+        // What hangs is above everything else.
+        if let Some(item) = here().find(|i| self.project().hangs(i)).or_else(|| here().next()) {
             return Some(item.id);
         }
         let on_wall = |w: &Wall| {
@@ -472,8 +474,12 @@ impl Editor {
             Drag::Item { id, grab } => {
                 let Some(item) = floor.item(id) else { return };
                 let wanted = p - grab;
-                let (near, _) =
-                    snap_item(&self.layout, wanted, item.size, item.rotation, reach, false);
+                let (near, _) = match self.project().hangs(item) {
+                    true => (snap_middle(&self.layout, wanted, reach), 0.0),
+                    false => {
+                        snap_item(&self.layout, wanted, item.size, item.rotation, reach, false)
+                    }
+                };
                 let step = self.grid_step() / 2.0;
                 let round = |near: f64, v: f64| {
                     if near != geom::tidy(v) || step == 0.0 {
@@ -615,9 +621,12 @@ impl Editor {
                 self.propose(vec![command]);
             }
             Tool::Place(model) => {
-                let Some(size) = self.project().model(&model).map(|m| m.size) else { return };
+                let Some(m) = self.project().model(&model) else { return };
                 let reach = GRAB / self.view.scale;
-                let (at, rotation) = snap_item(&self.layout, p, size, 0.0, 2.0 * reach, true);
+                let (at, rotation) = match m.hangs {
+                    true => (snap_middle(&self.layout, p, 2.0 * reach), 0.0),
+                    false => snap_item(&self.layout, p, m.size, 0.0, 2.0 * reach, true),
+                };
                 self.propose(vec![Command::AddItem {
                     floor: Some(self.floor),
                     model,
@@ -841,6 +850,12 @@ impl Editor {
         }]);
         self.selection = ids.first().copied();
     }
+}
+
+/// Lamps often hang in the middle of a room.
+fn snap_middle(layout: &Layout, p: Pt, reach: f64) -> Pt {
+    let middle = layout.room_at(p).map(|r| r.center);
+    middle.filter(|m| m.dist(p) <= reach).unwrap_or(p)
 }
 
 fn update_item(id: Id, at: Option<Pt>, rotation: Option<f64>) -> Command {

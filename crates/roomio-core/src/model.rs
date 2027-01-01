@@ -136,7 +136,8 @@ pub struct Item {
     pub rotation: f64,
     /// Width, depth, height.
     pub size: [f64; 3],
-    /// Height of its base above the floor.
+    /// Height of its base above the floor. For what hangs, how far it is let
+    /// down from the ceiling.
     #[serde(default)]
     pub elevation: f64,
     /// Replaces the model's own materials when set.
@@ -169,6 +170,9 @@ pub struct Model {
     /// Brightness in lumens, for lamps. The light comes from the glowing parts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<f64>,
+    /// Hangs from the ceiling instead of standing on the floor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hangs: bool,
 }
 
 impl Model {
@@ -343,6 +347,11 @@ impl Project {
 
     pub fn material(&self, key: &str) -> Option<&Material> {
         self.materials.iter().chain(crate::catalog::materials()).find(|m| m.key == key)
+    }
+
+    /// Whether an item hangs from the ceiling.
+    pub fn hangs(&self, item: &Item) -> bool {
+        self.model(&item.model).is_some_and(|m| m.hangs)
     }
 
     /// Brightness of a placed lamp in lumens; `None` if it is not a lamp.
