@@ -48,3 +48,14 @@ cargo fmt --all
 
 Tests, clippy and fmt must pass before each commit. Check visual changes by
 looking at a render or screenshot, not only by compiling.
+
+## Commits
+
+Use [Conventional Commits](https://www.conventionalcommits.org): `type(scope): summary`.
+
+- Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`.
+- The scope is the crate without its prefix (`core`, `store`, `io`, `render`, `ui`, `app`,
+  `cli`). Leave it out when a change is about the whole project.
+- The summary is imperative, starts in lower case and has no full stop at the end.
+- Mark breaking changes, such as to the `.roomio` format or CLI arguments, with `!` after the
+  type and scope, and a `BREAKING CHANGE:` footer.
