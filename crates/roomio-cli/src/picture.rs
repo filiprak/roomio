@@ -12,6 +12,9 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Light paths to follow from each spot on the surfaces before a picture is made.
+const BAKED: u32 = 64;
+
 pub fn render(action: Action) -> Result<Output> {
     let Action::Render {
         file,
@@ -97,8 +100,14 @@ pub fn render(action: Action) -> Result<Output> {
         renderer.set_light(tracer.lightmap()?.context("there is no light")?);
         renderer.render(&scene, &camera, &Options { lit: true, ..options })?
     } else if realistic {
-        let mut tracer = Tracer::on(gpu);
-        tracer.refine(&Arc::new(scene), &camera, &options, samples, Duration::MAX)?;
+        let (scene, mut tracer) = (Arc::new(scene), Tracer::on(gpu));
+        // Indoors, paths that can end at surfaces whose light is known save more
+        // than it costs to find that out. Seen from above, most are short anyway.
+        if options.roof {
+            tracer.bake(&scene, options.roof, BAKED, Duration::MAX)?;
+            tracer.lightmap()?;
+        }
+        tracer.refine(&scene, &camera, &options, samples, Duration::MAX)?;
         tracer.picture()?
     } else {
         Renderer::on(gpu)?.render(&scene, &camera, &options)?

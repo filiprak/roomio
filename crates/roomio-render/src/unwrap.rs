@@ -51,6 +51,8 @@ pub struct Atlas {
     pub texel: f32,
     pub meshes: Vec<Flat>,
     pub spots: Vec<Spot>,
+    /// Where triangles of the tree have their corners in the atlas, from 0 to 1.
+    pub corners: Vec<(u32, [Vec2; 3])>,
 }
 
 /// Neighbouring triangles that face about the same way.
@@ -103,6 +105,7 @@ pub fn unwrap(pieces: &[Piece]) -> Atlas {
         pieces.iter().map(|_| Flat { vertices: Vec::new(), indices: Vec::new() }).collect();
     let empty = Spot { triangle: NONE, bary: [0.0; 2] };
     let mut spots = vec![empty; (width * height) as usize];
+    let mut corners_of = Vec::new();
     let mut distances = vec![f32::INFINITY; spots.len()];
     for (chart, place) in charts.iter().zip(places) {
         let (piece, points) = (&pieces[chart.piece], &points[chart.piece]);
@@ -128,6 +131,7 @@ pub fn unwrap(pieces: &[Piece]) -> Atlas {
             }
             let triangle = piece.triangles[t as usize];
             if triangle != NONE {
+                corners_of.push((triangle, c.map(|i| at(i) / size)));
                 let [w, h] = chart.pixels(density);
                 let end = [place[0] + w, place[1] + h];
                 fill(c.map(at), density, width, (place, end), |i, distance, bary| {
@@ -139,7 +143,7 @@ pub fn unwrap(pieces: &[Piece]) -> Atlas {
             }
         }
     }
-    Atlas { width, height, texel: 1.0 / density, meshes, spots }
+    Atlas { width, height, texel: 1.0 / density, meshes, spots, corners: corners_of }
 }
 
 /// Divides a mesh into charts.

@@ -5,13 +5,18 @@ use crate::renderer::{FLAT_VERTEX, GpuFlat};
 use crate::tracer::{LIGHT, Progress, ROUNDS, Tracer, bind, visible};
 use crate::unwrap::{self, Piece};
 use anyhow::Result;
+use glam::Vec2;
 use roomio_core::Id;
 use roomio_core::solid::{Mesh, Role};
 use roomio_io::{Draw, Kind, Scene};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
+
+/// Samples after which the light on the surfaces is good enough to end paths
+/// there, instead of following them to the end.
+const FULL: u32 = 8;
 
 /// An object, and the how many-th part of it.
 type Key = (Id, Kind, u32);
@@ -80,6 +85,18 @@ pub(crate) struct Bake {
     spots: wgpu::BindGroup,
     rounds: Vec<wgpu::BindGroup>,
     light: Lightmap,
+    /// Size of a pixel in metres.
+    texel: f32,
+    /// Whether `light` holds enough samples to end paths at it.
+    ready: bool,
+}
+
+impl Bake {
+    /// What paths need to end at the surfaces, and the size of a pixel there, or
+    /// 0 if it is too early for that.
+    pub fn cache(&self) -> (&wgpu::BindGroup, f32) {
+        (&self.spots, if self.ready { self.texel } else { 0.0 })
+    }
 }
 
 impl Baker {
@@ -109,7 +126,14 @@ impl Tracer {
             self.baker.bake = Some(self.start_bake());
             self.baker.progress.restart();
         }
-        self.add_light(enough, time)?;
+        let begin = Instant::now();
+        self.add_light(enough.min(FULL), time)?;
+        if enough > FULL && self.baker.progress.samples >= FULL && begin.elapsed() < time {
+            if !self.baker.bake.as_ref().is_some_and(|b| b.ready) {
+                self.lightmap()?;
+            }
+            self.add_light(enough, time.saturating_sub(begin.elapsed()))?;
+        }
         Ok(self.baker.progress.samples)
     }
 
@@ -119,10 +143,13 @@ impl Tracer {
             // Ends what was started, or some rows have more samples than others.
             self.add_light(0, Duration::MAX)?;
         }
+        let samples = self.baker.progress.samples;
+        if let Some(bake) = &mut self.baker.bake {
+            bake.ready = samples >= FULL;
+        }
         let (Some(bake), Some(model)) = (&self.baker.bake, &self.model) else { return Ok(None) };
         let [width, height] = bake.size;
-        let samples = self.baker.progress.samples;
-        self.write_plain_view(model, [width, height, 0, samples.max(1)], 0);
+        self.write_plain_view(model, [width, height, 0, samples.max(1)]);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -147,14 +174,13 @@ impl Tracer {
         let bake = self.baker.bake.as_ref().expect("started by bake");
         let model = self.model.as_ref().expect("loaded by bake");
         let [width, height] = bake.size;
-        let done =
-            self.run(&mut progress, bake.size, 1, enough, time, |pass, row, sample, batch| {
-                self.write_plain_view(model, [width, height, row, sample], batch);
-                pass.set_pipeline(&self.baker.bake_pipeline);
-                pass.set_bind_group(0, &model.bind, &[]);
-                pass.set_bind_group(1, &bake.sums, &[]);
-                pass.set_bind_group(2, &bake.spots, &[]);
-            });
+        let done = self.run(&mut progress, bake.size, enough, time, |pass, row, sample| {
+            self.write_plain_view(model, [width, height, row, sample]);
+            pass.set_pipeline(&self.baker.bake_pipeline);
+            pass.set_bind_group(0, &model.bind, &[]);
+            pass.set_bind_group(1, &bake.sums, &[]);
+            pass.set_bind_group(2, &bake.spots, &[]);
+        });
         self.baker.progress = progress;
         done
     }
@@ -238,10 +264,21 @@ impl Tracer {
             bind(d, &self.round_layout, &resources)
         });
         let spots = init(bytemuck::cast_slice(&atlas.spots), wgpu::BufferUsages::STORAGE);
+        let mut corners = vec![[Vec2::NEG_ONE; 3]; model.triangles.max(1)];
+        atlas.corners.iter().for_each(|(triangle, at)| corners[*triangle as usize] = *at);
+        let corners = init(bytemuck::cast_slice(&corners), wgpu::BufferUsages::STORAGE);
         Bake {
             size,
             sums: bind(d, &self.sums_layout, &sums.each_ref().map(|b| b.as_entire_binding())),
-            spots: bind(d, &self.baker.spots_layout, &[spots.as_entire_binding()]),
+            spots: bind(
+                d,
+                &self.baker.spots_layout,
+                &[
+                    spots.as_entire_binding(),
+                    corners.as_entire_binding(),
+                    wgpu::BindingResource::TextureView(&view),
+                ],
+            ),
             rounds: rounds.collect(),
             light: Lightmap {
                 scene: model.scene.clone(),
@@ -250,6 +287,8 @@ impl Tracer {
                 view,
                 meshes: Arc::new(meshes),
             },
+            texel: atlas.texel,
+            ready: false,
         }
     }
 }

@@ -1,5 +1,6 @@
 // Follows light backwards from the eye: through glass, from surface to surface,
-// until it ends at the sun or sky. Each run adds a few samples to every pixel.
+// until it ends at the sun or sky, or where the light is known already. Each run
+// adds a sample to every pixel.
 
 struct Node {
     min: vec3f,
@@ -59,6 +60,25 @@ struct Window {
 // gets there through glass
 @group(0) @binding(10) var<storage, read_write> sun_map: array<vec2f>;
 
+/// The point of a triangle that a pixel of the atlas is for.
+struct Spot {
+    triangle: u32,
+    u: f32,
+    v: f32,
+}
+
+/// Where the corners of a triangle are in the atlas, negative if it is not there.
+struct Corners {
+    a: vec2f,
+    b: vec2f,
+    c: vec2f,
+}
+
+@group(2) @binding(0) var<storage, read> spots: array<Spot>;
+@group(2) @binding(1) var<storage, read> corners: array<Corners>;
+// Light on the surfaces so far, except straight from the sun
+@group(2) @binding(2) var atlas: texture_2d<f32>;
+
 const PI = 3.14159265;
 const FAR = 1e20;
 /// Distance that keeps a new ray from hitting the surface it starts on.
@@ -70,6 +90,8 @@ const CLEAR = 2u;
 const MAX_BOUNCES = 10;
 /// Surfaces that a path meets at most, including glass.
 const MAX_STEPS = 32;
+/// Width in pixels of the area that a path has to stand for to end in known light.
+const KNOWN_AREA = 4.0;
 /// Width of the map of sunlight in pixels; the same as in `tracer.rs`.
 const SUN_MAP = 2048.0;
 /// The disc of the sun, as the tangent of half its width.
@@ -175,6 +197,10 @@ struct Hit {
     bary: vec2f,
 }
 
+/// Nodes that a ray still has to visit. Not in the functions, as it would be
+/// cleared for each ray there.
+var<private> stack: array<u32, 48>;
+
 fn inverse_of(d: vec3f) -> vec3f {
     let tiny = vec3f(1e-9);
     return 1.0 / select(d, select(-tiny, tiny, d >= vec3f(0.0)), abs(d) < tiny);
@@ -215,7 +241,6 @@ fn meet(i: u32, o: vec3f, d: vec3f) -> vec4f {
 fn nearest(o: vec3f, d: vec3f, cull: bool) -> Hit {
     var hit = Hit(FAR, 0u, vec2f(0.0));
     let inv = inverse_of(d);
-    var stack: array<u32, 48>;
     var top = 0;
     var at = 0u;
     loop {
@@ -302,7 +327,6 @@ fn open_sky(o: vec3f, d: vec3f) -> f32 {
 fn open_way(o: vec3f, d: vec3f, limit: f32) -> f32 {
     let inv = inverse_of(d);
     var light = 1.0;
-    var stack: array<u32, 48>;
     var top = 0;
     var at = 0u;
     loop {
@@ -462,6 +486,18 @@ fn mapped_sun(p: vec3f, side: vec3f) -> f32 {
     }
     let first = sun_map[u32(q.y) * u32(SUN_MAP) + u32(q.x)];
     return select(0.0, first.y, 2.0 * half_ - at.z <= first.x + pixel_size * 1.5);
+}
+
+/// Light that is known to arrive at a point of a triangle, except straight from
+/// the sun; w is 0 if nothing is known.
+fn known_light(triangle: u32, bary: vec2f) -> vec4f {
+    let c = corners[triangle];
+    if c.a.x < 0.0 {
+        return vec4f(0.0);
+    }
+    let at = c.a * (1.0 - bary.x - bary.y) + c.b * bary.x + c.c * bary.y;
+    let light = textureSampleLevel(atlas, outside_sampler, at, 0.0);
+    return select(vec4f(0.0), vec4f(light.rgb / light.w, 1.0), light.w > 0.25);
 }
 
 /// How much a window matters at a point: about the part of the view it fills.
@@ -711,7 +747,13 @@ fn step_on(path: ptr<function, Path>) -> bool {
         }
     }
 
-    path.out.buried |= path.steps == 1 && !front;
+    if path.steps == 1 && !front {
+        path.out.buried = true;
+        // It is dark in there, and a path would take long to find out.
+        if path.bounce > 0 {
+            return false;
+        }
+    }
     var n = normal_at(hit.triangle, hit.bary);
     n = select(-n, n, front);
     let v = -path.d;
@@ -743,6 +785,22 @@ fn step_on(path: ptr<function, Path>) -> bool {
                 sun = mapped_sun(start, side);
             }
             path.out.light += tame(part * sun, path.bounce);
+        }
+    }
+    // Paths end where the light is known already, as in SHaRC (Nvidia 2024), if
+    // they stand for an area that is wide enough to hide the pixels of it: not
+    // in corners, and not in mirrors. Mirror images in glass are too faint to
+    // tell, and their chance is negative.
+    if view.photo.y > 0.0 && path.bounce > 0 && front {
+        let way = p - path.from_;
+        let wide = KNOWN_AREA * view.photo.y;
+        if dot(way, way) > wide * wide * path.chance * max(dot(side, v), 0.05) {
+            let known = known_light(hit.triangle, hit.bary);
+            if known.w > 0.0 {
+                let all_ = mix(s.base, vec3f(1.0), 0.04 * (1.0 - s.metal));
+                path.out.light += tame(path.weight * all_ * known.rgb, path.bounce);
+                return false;
+            }
         }
     }
     if view.counts.x > 0u {
@@ -797,33 +855,21 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     let i = at.y * view.size.x + at.x;
     pixel = hash(at.x ^ hash(at.y));
-    var light = vec4f(0.0);
-    var color = vec4f(0.0);
     sample_number = view.size.w;
     var path = look(at);
-    // Pixels work in groups that wait for each other. Starting the next path
-    // as soon as one ends leaves less to wait for than one sample at a time.
-    loop {
-        if step_on(&path) {
-            continue;
-        }
-        let s = path.out;
-        // One broken sample must not blacken the pixel for good.
-        let ok = all(s.light >= vec3f(0.0)) && all(s.light < vec3f(1e6));
-        let new_light = select(vec3f(0.0), s.light, ok);
-        let plain = brightness(new_light / max(s.color, vec3f(0.02)));
-        light += vec4f(new_light, plain * plain);
-        color += vec4f(s.color, s.selected);
-        if sample_number == 0u {
-            shape[i] = vec4f(s.normal, min(s.distance, 1e4));
-        }
-        sample_number++;
-        if sample_number >= view.size.w + view.counts.z {
-            break;
-        }
-        path = look(at);
-    }
-    if view.size.w > 0u {
+    // One sample at a time: pixels work in groups that wait for each other, and
+    // wait least if all are at the same step of their paths.
+    while step_on(&path) {}
+    let s = path.out;
+    // One broken sample must not blacken the pixel for good.
+    let ok = all(s.light >= vec3f(0.0)) && all(s.light < vec3f(1e6));
+    let new_light = select(vec3f(0.0), s.light, ok);
+    let plain = brightness(new_light / max(s.color, vec3f(0.02)));
+    var light = vec4f(new_light, plain * plain);
+    var color = vec4f(s.color, s.selected);
+    if sample_number == 0u {
+        shape[i] = vec4f(s.normal, min(s.distance, 1e4));
+    } else {
         light += light_sum[i];
         color += color_sum[i];
     }
@@ -841,14 +887,6 @@ fn look(at: vec2u) -> Path {
 
 // --- Lightmap ---------------------------------------------------------------
 
-/// The point of a triangle that a pixel of the atlas is for.
-struct Spot {
-    triangle: u32,
-    u: f32,
-    v: f32,
-}
-
-@group(2) @binding(0) var<storage, read> spots: array<Spot>;
 
 const NONE = 0xffffffffu;
 
@@ -891,27 +929,16 @@ fn bake(@builtin(global_invocation_id) id: vec3u) {
     let place = Place(p + side * SKIN, n, side);
 
     var sum = vec4f(0.0);
-    var buried = 0.0;
     sample_number = view.size.w;
     var path = look_around(place);
-    // See `main`.
-    loop {
-        // Paths into the surface are over before they start.
-        if path.steps < MAX_STEPS && step_on(&path) {
-            continue;
-        }
-        let light = path.out.light;
-        if all(light >= vec3f(0.0)) && all(light < vec3f(1e6)) {
-            let bright = brightness(light);
-            sum += vec4f(light, bright * bright);
-        }
-        buried += f32(path.out.buried);
-        sample_number++;
-        if sample_number >= view.size.w + view.counts.z {
-            break;
-        }
-        path = look_around(place);
+    // Paths into the surface are over before they start.
+    while path.steps < MAX_STEPS && step_on(&path) {}
+    let light = path.out.light;
+    if all(light >= vec3f(0.0)) && all(light < vec3f(1e6)) {
+        let bright = brightness(light);
+        sum = vec4f(light, bright * bright);
     }
+    let buried = f32(path.out.buried);
     if first {
         light_sum[i] = sum;
         color_sum[i] = vec4f(p, buried);

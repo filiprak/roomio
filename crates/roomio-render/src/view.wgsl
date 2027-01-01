@@ -9,7 +9,8 @@ struct View {
     sun: vec4f,
     // w: brightness of the view from a window
     sun_color: vec4f,
-    // x: brightness of the photo of the surroundings
+    // x: brightness of the photo of the surroundings; y: size in metres of a pixel
+    // of the light on the surfaces, 0 if there is none yet
     photo: vec4f,
     // rgb: colour behind the model; w: 1 shows a sky instead
     backdrop: vec4f,
@@ -18,7 +19,7 @@ struct View {
     // Picture width and height, first row to work on, number of the first sample
     // or of all there are
     size: vec4u,
-    // Number of windows, of lamps, and of samples to add
+    // Number of windows and of lamps
     counts: vec4u,
 }
 

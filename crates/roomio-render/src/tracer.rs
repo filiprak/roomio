@@ -1,5 +1,6 @@
 //! The realistic renderer: follows light through the scene and gets better the
-//! longer it runs. Needs no ray tracing hardware.
+//! longer it runs. Needs no ray tracing hardware. Faster once [`Tracer::bake`]
+//! has lit the surfaces, as paths can end there.
 
 use crate::baker::Baker;
 use crate::bvh;
@@ -21,9 +22,6 @@ use wgpu::util::DeviceExt;
 /// Work is handed to the GPU in pieces of about this length, so that the
 /// desktop, which shares it, keeps running smoothly.
 const PIECE: Duration = Duration::from_millis(12);
-/// Samples that are added to a picture at once, if as many are missing. Pixels
-/// work in groups that wait for each other, and wait less with more at once.
-const BATCH: u32 = 4;
 /// Width of the map of sunlight in pixels; the same as in `trace.wgsl`.
 const SUN_MAP: u32 = 2048;
 /// Rounds of smoothing, each reaching twice as far. Odd, so that the result
@@ -108,6 +106,7 @@ pub(crate) struct GpuModel {
     material_buffer: wgpu::Buffer,
     pub bind: wgpu::BindGroup,
     windows: u32,
+    pub triangles: usize,
 }
 
 struct Targets {
@@ -129,6 +128,8 @@ pub struct Tracer {
     sampler: wgpu::Sampler,
     spacings: Vec<wgpu::Buffer>,
     pub(crate) baker: Baker,
+    /// Stands in for the light on the surfaces until there is some.
+    no_cache: wgpu::BindGroup,
     model_layout: wgpu::BindGroupLayout,
     pub(crate) sums_layout: wgpu::BindGroupLayout,
     pub(crate) round_layout: wgpu::BindGroupLayout,
@@ -148,13 +149,12 @@ impl Default for Rows {
     }
 }
 
-/// Samples of a picture, added batch by batch and a few rows at a time.
+/// Samples of a picture, added one by one and a few rows at a time.
 #[derive(Default)]
 pub(crate) struct Progress {
     /// Every pixel has this many.
     pub samples: u32,
-    /// The batch that is being added, and the rows that have it already.
-    batch: u32,
+    /// The rows that have the next one already.
     row: u32,
     rows: Rows,
 }
@@ -162,21 +162,21 @@ pub(crate) struct Progress {
 impl Progress {
     /// Forgets the samples, but not how fast the work went.
     pub fn restart(&mut self) {
-        (self.samples, self.batch, self.row) = (0, 0, 0);
+        (self.samples, self.row) = (0, 0);
     }
 }
 
 /// A scene and the picture to work on, without a camera.
-fn plain_view(model: &GpuModel, size: [u32; 4], batch: u32) -> View {
+fn plain_view(model: &GpuModel, texel: f32, size: [u32; 4]) -> View {
     let sun = model.scene.sun_direction();
     let Daylight { day, sun_color } = daylight(sun.y);
     View {
         sun: sun.extend(0.0),
         sun_color: sun_color.extend(outside::glare(&model.scene)),
-        photo: Vec4::X * outside::brightness(day),
+        photo: Vec4::new(outside::brightness(day), texel, 0.0, 0.0),
         sun_map: model.scene.center().extend(model.scene.radius() * 1.05),
         size,
-        counts: [model.windows, model.scene.lamps.len() as u32, batch, 0],
+        counts: [model.windows, model.scene.lamps.len() as u32, 0, 0],
         ..View::zeroed()
     }
 }
@@ -265,11 +265,12 @@ impl Tracer {
         };
         let (model, sums) = (Some(&model_layout), Some(&sums_layout));
         let all = [model, sums, Some(&round_layout)];
-        let spots_layout = layout("spots", &[read]);
+        let spots_layout = layout("spots", &[read, read, outside]);
+        let no_cache = no_cache(d, &spots_layout);
         let baker = Baker::new(
             pipeline(&trace_shader, "bake", &[model, sums, Some(&spots_layout)]),
             ["prepare", "smooth_out", "finish"].map(|e| pipeline(&light_shader, e, &all)),
-            spots_layout,
+            spots_layout.clone(),
         );
         let view = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -295,7 +296,7 @@ impl Tracer {
             })
             .collect();
         Self {
-            trace: pipeline(&trace_shader, "main", &[model, sums]),
+            trace: pipeline(&trace_shader, "main", &[model, sums, Some(&spots_layout)]),
             map_sun: pipeline(&trace_shader, "map_sun", &[model]),
             prepare: pipeline(&denoise_shader, "prepare", &all),
             smooth: pipeline(&denoise_shader, "smooth_out", &all),
@@ -304,6 +305,7 @@ impl Tracer {
             view,
             sampler,
             baker,
+            no_cache,
             spacings,
             model_layout,
             sums_layout,
@@ -346,8 +348,8 @@ impl Tracer {
             (self.model, self.subject, self.baker.bake) = (None, None, None);
             let model = self.upload(scene, roof)?;
             let (size, all) = ([SUN_MAP; 2], Duration::MAX);
-            self.run(&mut Progress::default(), size, 1, 1, all, |pass, row, sample, batch| {
-                self.write_plain_view(&model, [SUN_MAP, SUN_MAP, row, sample], batch);
+            self.run(&mut Progress::default(), size, 1, all, |pass, row, sample| {
+                self.write_plain_view(&model, [SUN_MAP, SUN_MAP, row, sample]);
                 pass.set_pipeline(&self.map_sun);
                 pass.set_bind_group(0, &model.bind, &[]);
             })?;
@@ -362,39 +364,34 @@ impl Tracer {
         let targets = self.targets.as_ref().expect("made by refine");
         let model = self.model.as_ref().expect("made by refine");
         let size = [targets.output.width, targets.output.height];
-        let done =
-            self.run(&mut progress, size, BATCH, enough, time, |pass, row, sample, batch| {
-                self.write_view(row, sample, batch);
-                pass.set_pipeline(&self.trace);
-                pass.set_bind_group(0, &model.bind, &[]);
-                pass.set_bind_group(1, &targets.sums, &[]);
-            });
+        let done = self.run(&mut progress, size, enough, time, |pass, row, sample| {
+            self.write_view(row, sample);
+            pass.set_pipeline(&self.trace);
+            pass.set_bind_group(0, &model.bind, &[]);
+            pass.set_bind_group(1, &targets.sums, &[]);
+            pass.set_bind_group(2, self.cache().0, &[]);
+        });
         self.progress = progress;
         done
     }
 
-    /// Runs a shader until a picture has `enough` samples or `time` is up. Adds
-    /// at `most` so many at once. `prepare` gets
-    /// the first row, the number of the first sample and how many to add.
+    /// Runs a shader until a picture has `enough` samples or `time` is up.
+    /// `prepare` gets the first row and the number of the sample.
     pub(crate) fn run(
         &self,
         p: &mut Progress,
         [width, height]: [u32; 2],
-        most: u32,
         enough: u32,
         time: Duration,
-        prepare: impl Fn(&mut wgpu::ComputePass, u32, u32, u32),
+        prepare: impl Fn(&mut wgpu::ComputePass, u32, u32),
     ) -> Result<()> {
         let begin = Instant::now();
         while p.row > 0 || p.samples < enough {
-            if p.row == 0 {
-                p.batch = most.min(enough - p.samples);
-            }
             let now = p.rows.0.min(height - p.row);
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
-                prepare(&mut pass, p.row, p.samples, p.batch);
+                prepare(&mut pass, p.row, p.samples);
                 pass.dispatch_workgroups(width.div_ceil(8), now.div_ceil(8), 1);
             }
             let start = Instant::now();
@@ -407,7 +404,7 @@ impl Tracer {
                 p.rows.0 = (next as u32).next_multiple_of(8).clamp(8, 8192);
             }
             if p.row >= height {
-                p.samples += p.batch;
+                p.samples += 1;
                 p.row = 0;
             }
             if begin.elapsed() >= time {
@@ -417,9 +414,15 @@ impl Tracer {
         Ok(())
     }
 
+    /// The light on the surfaces, where paths can end, and the size of a pixel
+    /// of it in metres, which is 0 if there is none yet.
+    fn cache(&self) -> (&wgpu::BindGroup, f32) {
+        self.baker.bake.as_ref().map_or((&self.no_cache, 0.0), |b| b.cache())
+    }
+
     /// Tells the shaders to work on the atlas of a scene.
-    pub(crate) fn write_plain_view(&self, model: &GpuModel, size: [u32; 4], batch: u32) {
-        let view = plain_view(model, size, batch);
+    pub(crate) fn write_plain_view(&self, model: &GpuModel, size: [u32; 4]) {
+        let view = plain_view(model, self.cache().1, size);
         self.gpu.queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&view));
     }
 
@@ -434,7 +437,7 @@ impl Tracer {
         else {
             anyhow::bail!("nothing was traced yet");
         };
-        self.write_view(0, self.progress.samples.max(1), 0);
+        self.write_view(0, self.progress.samples.max(1));
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -459,7 +462,7 @@ impl Tracer {
         targets.output.finish(&self.gpu, encoder)
     }
 
-    fn write_view(&self, row: u32, sample: u32, batch: u32) {
+    fn write_view(&self, row: u32, sample: u32) {
         let (Some((camera, o)), Some(targets), Some(model)) =
             (&self.subject, &self.targets, &self.model)
         else {
@@ -474,7 +477,7 @@ impl Tracer {
             up: (right.cross(forward) * t).extend(0.0),
             forward: forward.extend(0.0),
             backdrop: Vec3::from(o.backdrop).extend(o.sky as u32 as f32),
-            ..plain_view(model, [width, height, row, sample], batch)
+            ..plain_view(model, self.cache().1, [width, height, row, sample])
         };
         self.gpu.queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&view));
     }
@@ -542,6 +545,7 @@ impl Tracer {
             scene: scene.clone(),
             roof,
             windows: model.windows.len() as u32,
+            triangles: model.triangles.len(),
             sorted: model.sorted,
             materials: model.materials,
             material_buffer,
@@ -605,6 +609,29 @@ impl Tracer {
         });
         Ok(())
     }
+}
+
+/// As good as no light on the surfaces.
+fn no_cache(d: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::BindGroup {
+    let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("no spots"),
+        size: 256,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let texture = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("no lightmap"),
+        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: LIGHT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = wgpu::BindingResource::TextureView(&texture.create_view(&Default::default()));
+    bind(d, layout, &[buffer.as_entire_binding(), buffer.as_entire_binding(), view])
 }
 
 pub(crate) fn bind(
@@ -794,6 +821,30 @@ mod tests {
         }
     }
 
+    /// Paths that end at surfaces whose light is known find the same light as
+    /// those that go on.
+    #[test]
+    fn known_light_does_not_change_the_picture() {
+        let gpu = Gpu::new().unwrap();
+        for time in [Time::Day, Time::Night] {
+            let (scene, camera, o) = apartment(time);
+            let mut tracer = Tracer::on(gpu.clone());
+            let mut look = || {
+                tracer.refine(&scene, &camera, &o, 400, Duration::from_secs(10)).unwrap();
+                let picture = thirds(&tracer.picture().unwrap());
+                tracer.progress.restart();
+                tracer.bake(&scene, true, 32, Duration::MAX).unwrap();
+                tracer.lightmap().unwrap();
+                assert!(tracer.cache().1 > 0.0);
+                picture
+            };
+            let (followed, known) = (look(), look());
+            for (a, b) in followed.iter().zip(known) {
+                assert!((a - b).abs() < 3.0, "{followed:?} {known:?}");
+            }
+        }
+    }
+
     /// Aiming at windows only makes the picture less noisy, not brighter or
     /// darker than waiting for light to find its way out.
     #[test]
@@ -823,8 +874,8 @@ mod tests {
         let whole = tracer.picture().unwrap();
         tracer.progress.restart();
         tracer.progress.rows = Rows(8);
-        // Each call does a few rows, and the picture has to end the last batch.
-        while tracer.refine(&scene, &camera, &o, 8, Duration::ZERO).unwrap() < 4 {}
+        // Each call does a few rows, and the picture has to end the last sample.
+        while tracer.refine(&scene, &camera, &o, 8, Duration::ZERO).unwrap() < 7 {}
         tracer.refine(&scene, &camera, &o, 8, Duration::ZERO).unwrap();
         let pieces = tracer.picture().unwrap();
         assert_eq!(tracer.progress.samples, 8);

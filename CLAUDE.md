@@ -49,6 +49,9 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
   Anything visible has to be added to both. The tracer uses its own ray tree in compute
   shaders, as many computers (and wgpu) have no dependable ray tracing hardware support.
   Sunlight that bounces on is looked up in a map (`map_sun`), made once for each scene.
+  After 8 samples of `bake`, paths end at surfaces whose light is known (`known_light`), so
+  bake before `refine`: it is several times faster. Keep what runs per step of a path small
+  and alike for all pixels; they wait for each other. Measure with the `speed` example.
 
 ## Commands
 
