@@ -8,6 +8,10 @@
   Draw an apartment plan in 2D, see it in 3D, furnish it.
 </p>
 
+<p align="center">
+  <img src="docs/screenshot.png" alt="A furnished living room in the 3D view of Roomio">
+</p>
+
 Roomio is a native, Linux-first interior design app written in Rust, with
 [GPUI](https://www.gpui.rs) for the interface and its own
 [wgpu](https://wgpu.rs) engine for 3D. Everything can also be done from the
