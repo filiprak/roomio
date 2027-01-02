@@ -3,7 +3,7 @@
 use roomio_core::{Id, Project};
 use roomio_io::{Library, Scene};
 use roomio_render::{Camera, Frame, Gpu, Options, Orbit, Renderer, Tracer};
-use roomio_store::Store;
+use roomio_store::{Shelf, Store};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -54,6 +54,8 @@ impl PartialEq for Job {
 pub struct Preview {
     pub asset: String,
     pub file: PathBuf,
+    /// Where it is if the project does not have it.
+    pub shelf: Shelf,
     /// Linear light.
     pub backdrop: [f32; 3],
     /// It is a model that one sees from below.
@@ -360,7 +362,10 @@ impl Light {
 }
 
 fn preview(p: &Preview, renderer: &mut Renderer, library: &mut Library) -> Option<Frame> {
-    let fetch = |name: &str| Store::open(&p.file).ok()?.asset(name).ok();
+    let fetch = |name: &str| {
+        let own = Store::open(&p.file).and_then(|s| s.asset(name));
+        own.or_else(|_| p.shelf.asset(name)).ok()
+    };
     if !p.asset.ends_with(".glb") {
         // Enough for a close-up on a screen with twice the pixels.
         let small = library.picture(&p.asset, &fetch)?.thumbnail(480);

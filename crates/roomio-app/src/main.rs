@@ -1,7 +1,7 @@
 use gpui::{TaskExt, WindowBounds, WindowOptions, px, size};
 use gpui_component::TitleBar;
 use roomio_app::{last_project, workspace};
-use roomio_store::SettingsFile;
+use roomio_store::{SettingsFile, Shelf};
 use std::path::PathBuf;
 
 const USAGE: &str = "Usage: roomio-app [PROJECT.roomio]
@@ -34,7 +34,7 @@ fn main() -> anyhow::Result<()> {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.open_window(options, move |window, cx| {
             window.set_window_title("Roomio");
-            workspace::open(store, SettingsFile::user(), window, cx)
+            workspace::open(store, SettingsFile::user(), Shelf::user(), window, cx)
         })
         .detach_and_log_err(cx);
         cx.activate(true);

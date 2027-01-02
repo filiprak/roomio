@@ -1,45 +1,89 @@
 //! Commands that bring files into a project.
 
-use crate::args::{Axis, MaterialAction, ModelAction, PlanImageAction};
+use crate::args::{Axis, LibraryAction, MaterialAction, ModelAction, ModelSource, PlanImageAction};
 use crate::{Output, Reader, apply, edit, say, text};
 use anyhow::{Context, Result, bail};
-use roomio_core::{Command, Material, Pt};
+use roomio_core::{Command, Material, Model, Project, Pt, UnitSystem};
 use roomio_io::{Up, import};
-use roomio_store::Store;
+use roomio_store::{Shelf, Store};
 use serde_json::json;
 
 pub fn model(action: ModelAction) -> Result<Output> {
     match action {
         ModelAction::List { file } => {
             let store = Store::open(&file)?;
-            let models: Vec<_> = store.project().all_models().collect();
-            say(text::models(&models, store.project().units), serde_json::to_value(&models)?)
+            let own = Shelf::user().models();
+            let project = store.project();
+            let more = own.iter().filter(|m| project.model(&m.key).is_none());
+            let models: Vec<_> = project.all_models().chain(more).collect();
+            say(text::models(&models, project.units), serde_json::to_value(&models)?)
         }
-        ModelAction::Add { file, model, key, name, category, up, scale, light } => {
+        ModelAction::Add { file, source } => {
             let mut store = Store::open(&file)?;
-            let up = match up {
-                Axis::Y => Up::Y,
-                Axis::Z => Up::Z,
-            };
-            if scale.is_some_and(|s| !(s > 0.0 && s.is_finite())) {
-                bail!("--scale must be a positive number");
-            }
-            let found = import::model(store.project(), &model, up, scale)?;
+            let found = read_model(store.project(), source)?;
             let mut entry = found.entry;
-            entry.key = key.unwrap_or(entry.key);
-            entry.name = name.unwrap_or(entry.name);
-            entry.category = category.unwrap_or(entry.category);
-            entry.light = light.or(entry.light);
             entry.asset = store.add_asset(&found.data, found.extension)?;
-            apply(&mut store, &[Command::AddModel { model: entry.clone() }])?;
-            let [w, d, h] = entry.size.map(|v| store.project().units.length(v));
+            apply(&mut store, vec![Command::AddModel { model: entry.clone() }])?;
             say(
-                format!("Imported '{}' ({}), {w} × {d} × {h}", entry.key, entry.name),
+                format!("Imported {}", described(&entry, store.project().units)),
                 json!({ "model": entry, "revision": store.revision() }),
             )
         }
         ModelAction::Rm { file, key } => edit(&file, |_| Ok(Command::RemoveModel { key })),
     }
+}
+
+pub fn library(action: LibraryAction) -> Result<Output> {
+    let shelf = Shelf::user();
+    // There is no project to ask for other units.
+    let units = UnitSystem::default();
+    match action {
+        LibraryAction::List => {
+            let models = shelf.models();
+            let text = match models.is_empty() {
+                true => "No models yet. Add one with: roomio library add MODEL.glb".into(),
+                false => text::models(&models.iter().collect::<Vec<_>>(), units),
+            };
+            say(text, serde_json::to_value(&models)?)
+        }
+        LibraryAction::Add { source, hangs } => {
+            let mut found = read_model(&shelf.project(), source)?;
+            found.entry.hangs = hangs;
+            let entry = shelf.add(found.entry, &found.data, found.extension)?;
+            say(
+                format!("Added {} to your library", described(&entry, units)),
+                json!({ "model": entry }),
+            )
+        }
+        LibraryAction::Rm { key } => {
+            shelf.remove(&key)?;
+            say(format!("Removed '{key}' from your library"), json!({ "removed": key }))
+        }
+    }
+}
+
+/// Reads a model file. `project` knows which keys are taken.
+fn read_model(project: &Project, source: ModelSource) -> Result<import::Import<Model>> {
+    let ModelSource { model, key, name, category, up, scale, light } = source;
+    let up = match up {
+        Axis::Y => Up::Y,
+        Axis::Z => Up::Z,
+    };
+    if scale.is_some_and(|s| !(s > 0.0 && s.is_finite())) {
+        bail!("--scale must be a positive number");
+    }
+    let mut found = import::model(project, &model, up, scale)?;
+    let entry = &mut found.entry;
+    entry.key = key.unwrap_or(std::mem::take(&mut entry.key));
+    entry.name = name.unwrap_or(std::mem::take(&mut entry.name));
+    entry.category = category.unwrap_or(std::mem::take(&mut entry.category));
+    entry.light = light.or(entry.light);
+    Ok(found)
+}
+
+fn described(m: &Model, units: UnitSystem) -> String {
+    let [w, d, h] = m.size.map(|v| units.length(v));
+    format!("'{}' ({}), {w} × {d} × {h}", m.key, m.name)
 }
 
 pub fn add_material(action: MaterialAction) -> Result<Output> {
@@ -70,7 +114,7 @@ pub fn add_material(action: MaterialAction) -> Result<Output> {
         roughness,
         metallic,
     };
-    apply(&mut store, &[Command::SetMaterial { material }])
+    apply(&mut store, vec![Command::SetMaterial { material }])
 }
 
 pub fn plan_image(action: PlanImageAction) -> Result<Output> {
@@ -83,7 +127,10 @@ pub fn plan_image(action: PlanImageAction) -> Result<Output> {
             let mut underlay = found.entry;
             underlay.opacity = opacity;
             underlay.asset = store.add_asset(&found.data, found.extension)?;
-            apply(&mut store, &[Command::SetUnderlay { floor, underlay: Some(underlay.clone()) }])?;
+            apply(
+                &mut store,
+                vec![Command::SetUnderlay { floor, underlay: Some(underlay.clone()) }],
+            )?;
             let [w, h] = underlay.pixels;
             say(
                 format!("Placed the image ({w} × {h} pixels)"),

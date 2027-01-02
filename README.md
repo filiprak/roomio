@@ -33,6 +33,17 @@ roomio render home.roomio kitchen.png --room Kitchen --realistic
 roomio --help
 ```
 
+## Your own furniture
+
+```sh
+roomio library add chair.glb --key my-chair --name "My chair" --category Seating
+roomio item add home.roomio my-chair --at 2m,1m
+```
+
+Or press *Import…* in the furniture panel. GLB, glTF and OBJ files work. Your models are kept in
+`~/.local/share/roomio/models` for every project, and show up in the open app at once. A project
+gets its own copy of the ones placed in it.
+
 ## Develop
 
 ```sh

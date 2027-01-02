@@ -38,6 +38,10 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
   Models that `hang` are placed from the ceiling down; their part named `cord` gets longer.
 - Rooms are derived from walls, never drawn or stored as geometry.
 - Colours, spacing and type come from `roomio-ui` tokens, never literals in the app.
+- Furniture is added while the program runs, never by rebuilding it. Only a few basic models are
+  built in and committed (`catalog.rs`, `make_assets`); all others go to the person's library
+  (`roomio_store::Shelf`, `~/.local/share/roomio/models`, `roomio library add`) and never into
+  this repository. The app watches that folder. Placing a model copies it into the project.
 - Files come in through `roomio_io::import`, used by the app and the CLI alike.
 - `gpui_platform` opens no window without its `wayland` feature, and says nothing. Its `x11`
   feature does not build in 0.3.0 (missing `zed-xim` release), so the app needs Wayland.
@@ -68,6 +72,7 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 cargo run -p roomio-app -- path/to/home.roomio
 cargo run -p roomio-cli -- --help
 cargo run -p roomio-cli -- selection home.roomio   # what the person has selected in the app
+cargo run -p roomio-cli -- library add chair.glb --name "My chair"   # shows up in the app at once
 cargo run -p roomio-cli -- render home.roomio out.png --room kitchen
 cargo run --release -p roomio-cli -- render home.roomio out.png --room kitchen --realistic
 cargo run -p roomio-io --example make_assets   # regenerate the bundled furniture and textures

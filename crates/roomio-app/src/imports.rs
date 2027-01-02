@@ -9,7 +9,7 @@ use gpui::{
     RenderImage, Styled, StyledImage, Window, div, img, px, relative,
 };
 use gpui_component::button::ButtonVariants;
-use roomio_core::{Command, Material, Project};
+use roomio_core::{Command, Material, Project, Underlay};
 use roomio_io::{Picture, Up, import};
 use roomio_store::Store;
 use roomio_ui::{Section, button, field, hint, input, palette, space};
@@ -46,7 +46,13 @@ impl Workspace {
     pub(crate) fn update_previews(&mut self, cx: &mut Context<Self>) {
         let project = self.editor.project();
         let textures = project.all_materials().filter_map(|m| m.texture.clone());
-        let models = project.all_models().filter(|_| self.library).map(|m| m.asset.clone());
+        let models: Vec<_> = match self.library {
+            true => project.all_models().chain(self.on_shelf()).collect(),
+            false => Vec::new(),
+        };
+        let hanging: Vec<String> =
+            models.iter().filter(|m| m.hangs).map(|m| m.asset.clone()).collect();
+        let models = models.iter().map(|m| m.asset.clone());
         let missing: Vec<String> =
             textures.chain(models).filter(|a| !self.previews.contains_key(a)).collect();
         if missing.is_empty() {
@@ -55,10 +61,16 @@ impl Workspace {
         self.start_engine(cx);
         let backdrop = crate::viewport::backdrop(palette(cx).sunken);
         for asset in missing {
-            let hangs = self.editor.project().all_models().any(|m| m.hangs && m.asset == asset);
+            let hangs = hanging.contains(&asset);
             self.previews.insert(asset.clone(), None);
             let file = self.editor.store.path().to_path_buf();
-            self.viewport.order(Preview { asset, file, backdrop, hangs });
+            self.viewport.order(Preview {
+                asset,
+                file,
+                shelf: self.shelf.clone(),
+                backdrop,
+                hangs,
+            });
         }
     }
 
@@ -105,12 +117,13 @@ impl Workspace {
         self.underlay.image.clone()
     }
 
-    /// Asks for a file, reads it in the background, then stores the result.
+    /// Asks for a file, reads it in the background, then hands over the result.
     fn import<T: Send + 'static>(
         &mut self,
         title: &'static str,
+        project: Project,
         read: impl FnOnce(&Project, PathBuf) -> anyhow::Result<import::Import<T>> + Send + 'static,
-        done: impl FnOnce(&mut Self, T, String, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, import::Import<T>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -120,19 +133,13 @@ impl Workspace {
             multiple: false,
             prompt: Some(title.into()),
         });
-        let project = self.editor.store.project().clone();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = answer.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let found = cx.background_executor().spawn(async move { read(&project, path) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match found {
-                    Ok(f) => {
-                        let add = |s: &mut Store| s.add_asset(&f.data, f.extension);
-                        if let Some(asset) = this.editor.with_store(add) {
-                            done(this, f.entry, asset, cx);
-                        }
-                    }
+                    Ok(found) => done(this, found),
                     Err(e) => this.editor.problem = Some(format!("{e:#}")),
                 }
                 this.report(window, cx);
@@ -142,17 +149,23 @@ impl Workspace {
         .detach();
     }
 
+    /// Stores an imported file in the project.
+    fn store_file<T>(&mut self, found: &import::Import<T>) -> Option<String> {
+        self.editor.with_store(|s: &mut Store| s.add_asset(&found.data, found.extension))
+    }
+
+    /// Adds a model to the person's own, for this and every other project.
     pub(crate) fn import_model(&mut self, up: Up, window: &mut Window, cx: &mut Context<Self>) {
         self.import(
             "Import model",
+            self.shelf.project(),
             move |project, path| import::model(project, &path, up, None),
-            |this, mut model, asset, _| {
-                model.asset = asset;
-                let key = model.key.clone();
-                this.editor.commit(vec![Command::AddModel { model }]);
-                if this.editor.problem.is_none() {
-                    this.editor.set_tool(Tool::Place(key));
+            |this, found| match this.shelf.add(found.entry, &found.data, found.extension) {
+                Ok(model) => {
+                    this.read_shelf();
+                    this.place_from_shelf(&model);
                 }
+                Err(e) => this.editor.problem = Some(e.to_string()),
             },
             window,
             cx,
@@ -171,9 +184,11 @@ impl Workspace {
         };
         self.import(
             "Import texture",
+            self.editor.store.project().clone(),
             move |project, path| import::texture(project, &path, tile),
-            |this, mut material, asset, _| {
-                material.texture = Some(asset);
+            |this, found| {
+                let Some(asset) = this.store_file(&found) else { return };
+                let material = Material { texture: Some(asset), ..found.entry };
                 this.editor.commit(vec![Command::SetMaterial { material }]);
             },
             window,
@@ -184,9 +199,11 @@ impl Workspace {
     pub(crate) fn import_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.import(
             "Import plan image",
+            self.editor.store.project().clone(),
             |_, path| import::underlay(&path, roomio_core::pt(0.0, 0.0), 10_000.0),
-            |this, mut underlay, asset, _| {
-                underlay.asset = asset;
+            |this, found| {
+                let Some(asset) = this.store_file(&found) else { return };
+                let underlay = Underlay { asset, ..found.entry };
                 let floor = Some(this.editor.floor);
                 this.editor.commit(vec![Command::SetUnderlay { floor, underlay: Some(underlay) }]);
                 this.show_plan();

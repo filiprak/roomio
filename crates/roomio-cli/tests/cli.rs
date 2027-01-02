@@ -318,6 +318,42 @@ fn remembers_settings() {
 }
 
 #[test]
+fn keeps_models_for_every_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("home.roomio");
+    let file = file.to_str().unwrap();
+    let run = |args: &[&str]| -> (bool, Value) {
+        let out = Command::new(env!("CARGO_BIN_EXE_roomio"))
+            .env("XDG_DATA_HOME", dir.path())
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        (out.status.success(), serde_json::from_slice(&out.stdout).unwrap())
+    };
+    let ok = |args: &[&str]| {
+        let (ok, v) = run(args);
+        assert!(ok, "{args:?}: {v}");
+        v
+    };
+    let table = concat!(env!("CARGO_MANIFEST_DIR"), "/../roomio-io/assets/table.glb");
+    ok(&["new", file]);
+    assert_eq!(ok(&["library", "list"]), serde_json::json!([]));
+    ok(&["library", "add", table, "--key", "desk", "--name", "My desk"]);
+    assert!(!run(&["library", "add", table, "--key", "desk"]).0, "the key is taken");
+    assert_eq!(ok(&["library", "list"])[0]["name"], "My desk");
+    let all = ok(&["model", "list", file]);
+    assert!(all.as_array().unwrap().iter().any(|m| m["key"] == "desk"));
+
+    ok(&["item", "add", file, "desk", "--at", "1m,1m"]);
+    ok(&["library", "rm", "desk"]);
+    assert!(!run(&["library", "rm", "desk"]).0);
+    ok(&["item", "add", file, "desk", "--at", "3m,1m"]);
+    let items = ok(&["show", file])["floors"][0]["items"].clone();
+    assert_eq!(items.as_array().unwrap().len(), 2, "the project has its own copy");
+}
+
+#[test]
 fn shows_what_is_selected_in_the_app() {
     let home = Home::new(&[]);
     assert_eq!(home.ok(&["selection", "@"])["open"], false);

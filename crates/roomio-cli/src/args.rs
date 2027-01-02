@@ -117,9 +117,14 @@ pub enum Action {
         #[arg(required = true)]
         ids: Vec<Id>,
     },
-    /// Import, list and remove furniture models
+    /// Import, list and remove the furniture models of one project
     #[command(subcommand)]
     Model(ModelAction),
+    /// Keep your own furniture models, for use in every project
+    ///
+    /// They show up in the app at once. Placing one copies it into the project.
+    #[command(subcommand)]
+    Library(LibraryAction),
     /// List and define materials
     #[command(subcommand)]
     Material(MaterialAction),
@@ -483,7 +488,7 @@ pub struct OpeningSize {
 
 #[derive(Subcommand)]
 pub enum ItemAction {
-    /// Place a model, see `roomio models`
+    /// Place a model, see `roomio model list`
     Add {
         file: PathBuf,
         model: String,
@@ -535,26 +540,49 @@ pub enum ModelAction {
     /// Import a GLB, glTF or OBJ file
     Add {
         file: PathBuf,
-        model: PathBuf,
-        /// Short name used by other commands; made from the file name if left out
-        #[arg(long)]
-        key: Option<String>,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        category: Option<String>,
-        /// The axis that points up in the file
-        #[arg(long, default_value = "y")]
-        up: Axis,
-        /// Metres per unit in the file. GLB files use metres; OBJ is guessed
-        #[arg(long)]
-        scale: Option<f32>,
-        /// It is a lamp of this many lumens; known already if it has glowing parts
-        #[arg(long)]
-        light: Option<f64>,
+        #[command(flatten)]
+        source: ModelSource,
     },
     /// Remove an imported model that is not placed anywhere
     Rm { file: PathBuf, key: String },
+}
+
+#[derive(Subcommand)]
+pub enum LibraryAction {
+    /// List your own models
+    List,
+    /// Add a GLB, glTF or OBJ file
+    Add {
+        #[command(flatten)]
+        source: ModelSource,
+        /// It hangs from the ceiling instead of standing on the floor
+        #[arg(long)]
+        hangs: bool,
+    },
+    /// Remove one of your models; projects that use it keep their copy
+    Rm { key: String },
+}
+
+/// A file with a model and what to call it.
+#[derive(Args)]
+pub struct ModelSource {
+    pub model: PathBuf,
+    /// Short name used by other commands; made from the file name if left out
+    #[arg(long)]
+    pub key: Option<String>,
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long)]
+    pub category: Option<String>,
+    /// The axis that points up in the file
+    #[arg(long, default_value = "y")]
+    pub up: Axis,
+    /// Metres per unit in the file. GLB files use metres; OBJ is guessed
+    #[arg(long)]
+    pub scale: Option<f32>,
+    /// It is a lamp of this many lumens; known already if it has glowing parts
+    #[arg(long)]
+    pub light: Option<f64>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

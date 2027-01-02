@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use args::*;
 use clap::Parser;
 use roomio_core::{Command, Id, OpeningKind, Project, Pt, Report, UnitSystem, pt};
-use roomio_store::{Revision, Settings, SettingsFile, Store};
+use roomio_store::{Revision, Settings, SettingsFile, Shelf, Store};
 use serde_json::{Value, json};
 use std::io::Read;
 use std::path::Path;
@@ -117,12 +117,13 @@ fn pick<'a>(what: &str, text: &str, all: impl Iterator<Item = (Id, &'a str)>) ->
 fn edit(file: &Path, build: impl FnOnce(&Reader) -> Result<Command>) -> Result<Output> {
     let mut store = Store::open(file)?;
     let command = build(&Reader(store.project()))?;
-    apply(&mut store, &[command])
+    apply(&mut store, vec![command])
 }
 
-fn apply(store: &mut Store, commands: &[Command]) -> Result<Output> {
+fn apply(store: &mut Store, commands: Vec<Command>) -> Result<Output> {
     let before = store.revision();
-    let created = store.apply(commands)?;
+    let commands = Shelf::user().supply(store, commands)?;
+    let created = store.apply(&commands)?;
     let kinds = store.project().kinds();
     let named: Vec<String> =
         created.iter().filter_map(|id| Some(format!("{} {id}", kinds.get(id)?))).collect();
@@ -218,7 +219,7 @@ fn run(action: Action) -> Result<Output> {
                     serde_json::from_value(v).with_context(|| format!("command {}", i + 1))
                 })
                 .collect::<Result<Vec<Command>>>()?;
-            apply(&mut Store::open(&file)?, &commands)
+            apply(&mut Store::open(&file)?, commands)
         }
         Action::Schema => {
             let schema = serde_json::to_value(schemars::schema_for!(Vec<Command>))?;
@@ -296,6 +297,7 @@ fn run(action: Action) -> Result<Output> {
         }),
         Action::Rm { file, ids } => edit(&file, |_| Ok(Command::Remove { ids })),
         Action::Model(action) => files::model(action),
+        Action::Library(action) => files::library(action),
         Action::PlanImage(action) => files::plan_image(action),
         Action::Material(MaterialAction::List { file }) => {
             let store = Store::open(&file)?;

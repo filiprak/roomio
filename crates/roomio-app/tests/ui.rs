@@ -8,7 +8,7 @@ use image::RgbaImage;
 use roomio_app::workspace;
 use roomio_core::{Command, Item, Project, Surroundings, Time, UnitSystem, pt};
 use roomio_io::{Up, import};
-use roomio_store::{Settings, SettingsFile, Store, Theme};
+use roomio_store::{Settings, SettingsFile, Shelf, Store, Theme};
 use roomio_ui::testing::Offscreen;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
@@ -30,6 +30,7 @@ const SWITCH_BUTTON: (f32, f32) = (1060.0, 746.0);
 /// Above the table in the kitchen.
 const PENDANT: (f32, f32) = (421.0, 306.0);
 const FURNITURE_TOOL: (f32, f32) = (22.0, 350.0);
+const FIRST_MODEL: (f32, f32) = (150.0, 200.0);
 const DOOR_LEAF: (f32, f32) = (1034.0, 454.0);
 const LAMP_MODEL: (f32, f32) = (150.0, 600.0);
 
@@ -87,8 +88,9 @@ impl App {
         app
     }
     fn window(store: Store, settings: SettingsFile) -> Offscreen {
+        let shelf = Shelf::at(settings.path().with_file_name("models"));
         Offscreen::open(size(px(1280.0), px(800.0)), |w, cx| {
-            workspace::open(store, settings, w, cx)
+            workspace::open(store, settings, shelf, w, cx)
         })
         .unwrap()
     }
@@ -345,6 +347,37 @@ fn time_and_surroundings_can_be_chosen() {
     app.click(960.0, 70.0);
     app.settle();
     app.shot("night");
+}
+
+#[test]
+fn models_added_while_it_runs_can_be_placed() {
+    let mut app = App::start(
+        r#"[{"op": "add_room", "points": [[0, 0], [5000, 0], [5000, 4000], [0, 4000]]}]"#,
+    );
+    app.click(FURNITURE_TOOL.0, FURNITURE_TOOL.1);
+    app.shot("before");
+    // As the CLI does it, in another process.
+    let shelf = Shelf::at(app.file.with_file_name("models"));
+    let assets = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../roomio-io/assets"));
+    let mut found =
+        import::model(&shelf.project(), &assets.join("table.glb"), Up::Y, None).unwrap();
+    found.entry.name = "My desk".into();
+    let desk = shelf.add(found.entry, &found.data, found.extension).unwrap();
+    app.settle();
+    app.off.cx.advance_clock(Duration::from_millis(500));
+    app.settle();
+    app.shot("shelf");
+    app.click(FIRST_MODEL.0, FIRST_MODEL.1);
+    assert!(app.saved().models.is_empty(), "nothing is placed yet");
+    app.click(600.0, 400.0);
+    app.shot("from-shelf");
+    let project = app.saved();
+    assert_eq!(project.models.len(), 1);
+    assert_eq!(project.models[0], desk);
+    assert_eq!(project.floors[0].items[0].model, desk.key);
+    assert!(Store::open(&app.file).unwrap().asset(&desk.asset).is_ok());
+    app.key("z", Modifiers { control: true, ..Default::default() });
+    assert!(app.saved().models.is_empty() && app.saved().floors[0].items.is_empty());
 }
 
 #[test]

@@ -3,7 +3,9 @@
 
 use roomio_core::geom::{self, Pt, pt};
 use roomio_core::snap::{SnapOptions, Snapped, snap_item, snap_point};
-use roomio_core::{Command, Floor, Id, Item, Layout, OpeningKind, Project, WALL_THICKNESS, Wall};
+use roomio_core::{
+    Command, Floor, Id, Item, Layout, Model, OpeningKind, Project, WALL_THICKNESS, Wall,
+};
 use roomio_store::Store;
 use std::rc::Rc;
 
@@ -134,6 +136,8 @@ pub struct Editor {
     /// Edit being shown but not saved yet, and the project with it applied.
     pending: Vec<Command>,
     preview: Option<Project>,
+    /// The model being placed, if the project does not have it yet.
+    bringing: Option<Model>,
     layout: Rc<Layout>,
     /// The selection as other processes know it.
     published: Option<Vec<Id>>,
@@ -166,6 +170,7 @@ impl Editor {
             press: None,
             pending: Vec::new(),
             preview: None,
+            bringing: None,
             layout: Rc::default(),
             published: None,
         };
@@ -262,6 +267,19 @@ impl Editor {
         if self.tool != Tool::Select {
             self.select([]);
         }
+    }
+
+    /// Starts placing a model, which joins the project together with the item.
+    /// Its geometry has to be in the project file already.
+    pub fn place(&mut self, model: Model) {
+        self.set_tool(Tool::Place(model.key.clone()));
+        self.bringing = Some(model);
+    }
+
+    /// Whether the model with this geometry is being placed for the first time.
+    pub fn is_bringing(&self, asset: &str) -> bool {
+        let Some(m) = &self.bringing else { return false };
+        m.asset == asset && self.tool == Tool::Place(m.key.clone())
     }
 
     /// Drops whatever is in progress. Returns whether there was anything.
@@ -724,13 +742,16 @@ impl Editor {
                 self.propose(vec![command]);
             }
             Tool::Place(model) => {
-                let Some(m) = self.project().model(&model) else { return };
+                // The project on screen has it as soon as it is previewed.
+                let saved = self.store.project().model(&model);
+                let new = self.bringing.clone().filter(|m| saved.is_none() && m.key == model);
+                let Some(m) = saved.or(new.as_ref()) else { return };
                 let reach = GRAB / self.view.scale;
                 let (at, rotation) = match m.hangs {
                     true => (snap_middle(&self.layout, p, 2.0 * reach), 0.0),
                     false => snap_item(&self.layout, p, m.size, 0.0, 2.0 * reach, true),
                 };
-                self.propose(vec![Command::AddItem {
+                let add = Command::AddItem {
                     floor: Some(self.floor),
                     model,
                     at,
@@ -740,7 +761,9 @@ impl Editor {
                     name: None,
                     material: None,
                     light: None,
-                }]);
+                };
+                let bring = new.map(|model| Command::AddModel { model });
+                self.propose(bring.into_iter().chain([add]).collect());
             }
         }
     }

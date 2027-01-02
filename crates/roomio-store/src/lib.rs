@@ -9,8 +9,10 @@
 //! transaction on top of the newest state, whoever wrote it.
 
 mod settings;
+mod shelf;
 
 pub use settings::{Settings, SettingsError, SettingsFile, Theme};
+pub use shelf::Shelf;
 
 use roomio_core::{Command, CommandError, Id, Project};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -42,6 +44,10 @@ pub enum Error {
     NoRevision(Revision),
     #[error("there is no asset '{0}' in this project")]
     NoAsset(String),
+    #[error("there is no model '{0}' in the library")]
+    NoModel(String),
+    #[error("the library in {0} could not be used: {1}")]
+    Shelf(PathBuf, std::io::Error),
     #[error("a version needs a name")]
     EmptyName,
     #[error("the project file could not be used: {0}")]
@@ -349,9 +355,7 @@ impl Store {
     /// Stores a file inside the project and returns its asset name. The same
     /// content is stored once.
     pub fn add_asset(&mut self, data: &[u8], extension: &str) -> Result<String> {
-        let hash = Sha256::digest(data);
-        let hex: String = hash[..12].iter().map(|b| format!("{b:02x}")).collect();
-        let name = format!("{hex}.{extension}");
+        let name = asset_name(data, extension);
         self.db.execute("INSERT OR IGNORE INTO assets VALUES (?1, ?2)", params![name, data])?;
         Ok(name)
     }
@@ -362,6 +366,13 @@ impl Store {
             .optional()?
             .ok_or_else(|| Error::NoAsset(name.into()))
     }
+}
+
+/// Assets are named after what is in them, so the same file is stored once.
+fn asset_name(data: &[u8], extension: &str) -> String {
+    let hash = Sha256::digest(data);
+    let hex: String = hash[..12].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{hex}.{extension}")
 }
 
 fn head(db: &Connection) -> Result<Revision> {

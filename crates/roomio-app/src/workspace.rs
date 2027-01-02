@@ -19,9 +19,9 @@ use gpui_component::{
     notification::Notification,
     scroll::ScrollableElement,
 };
-use roomio_core::{Command, OpeningKind, Project, Pt, pt};
+use roomio_core::{Command, Model, OpeningKind, Project, Pt, pt};
 use roomio_io::Up;
-use roomio_store::{Entry, Settings, SettingsFile, Store, Theme};
+use roomio_store::{Entry, Settings, SettingsFile, Shelf, Store, Theme};
 use roomio_ui::{
     IconName, Section, Segmented, ToolButton, app_icon, button, check_item, chrome, hint, input,
     menu_item, palette, space, text,
@@ -54,6 +54,9 @@ pub struct Workspace {
     panel: Panel,
     pub(crate) library: bool,
     pub(crate) previews: Previews,
+    pub(crate) shelf: Shelf,
+    /// What is on the shelf, and when that last changed.
+    shelf_models: (Vec<Model>, Option<SystemTime>),
     pub(crate) underlay: UnderlayImage,
     pub(crate) color_input: Entity<InputState>,
     pub(crate) tile_input: Entity<InputState>,
@@ -69,10 +72,25 @@ pub struct Workspace {
     _events: Vec<gpui::Subscription>,
 }
 
+/// Where a model in the furniture panel comes from.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Program,
+    Project,
+    Shelf,
+}
+
+/// The time is taken first, so that later changes are noticed.
+fn read(shelf: &Shelf) -> (Vec<Model>, Option<SystemTime>) {
+    let changed = shelf.changed();
+    (shelf.models(), changed)
+}
+
 impl Workspace {
     pub fn new(
         store: Store,
         settings_file: SettingsFile,
+        shelf: Shelf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -95,6 +113,10 @@ impl Workspace {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
                 let alive = this.update(cx, |this, cx| {
                     if this.editor.refresh() {
+                        cx.notify();
+                    }
+                    if this.shelf_models.1 != this.shelf.changed() {
+                        this.read_shelf();
                         cx.notify();
                     }
                     if let Ok(settings) = this.settings_file.load() {
@@ -129,6 +151,8 @@ impl Workspace {
             panel: Panel::Design,
             library: false,
             previews: Previews::default(),
+            shelf_models: read(&shelf),
+            shelf,
             underlay: UnderlayImage::default(),
             color_input: cx.new(|cx| InputState::new(window, cx).placeholder("#a9b8a0")),
             tile_input: cx.new(|cx| InputState::new(window, cx).default_value("1 m")),
@@ -140,6 +164,30 @@ impl Workspace {
             version_name,
             _events: vec![enter, activation],
         }
+    }
+
+    /// Notices models that came or went, be it here or through the CLI.
+    pub(crate) fn read_shelf(&mut self) {
+        self.shelf_models = read(&self.shelf);
+    }
+
+    /// The person's own models that this project does not have yet.
+    pub(crate) fn on_shelf(&self) -> impl Iterator<Item = &Model> {
+        let own = &self.editor.project().models;
+        self.shelf_models.0.iter().filter(|m| own.iter().all(|o| o.asset != m.asset))
+    }
+
+    /// Takes a model from the shelf in hand.
+    pub(crate) fn place_from_shelf(&mut self, model: &Model) {
+        let shelf = self.shelf.clone();
+        if let Some(model) = self.editor.with_store(|store| shelf.take(model, store)) {
+            self.editor.place(model);
+        }
+    }
+
+    fn remove_from_shelf(&mut self, key: &str) {
+        self.editor.problem = self.shelf.remove(key).err().map(|e| e.to_string());
+        self.read_shelf();
     }
 
     /// Applies one command, as from a button.
@@ -568,11 +616,19 @@ impl Workspace {
     fn library_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
         let units = self.editor.project().units;
-        let models: Vec<_> = self.editor.project().all_models().cloned().collect();
-        let rows = models.into_iter().enumerate().map(|(i, m)| {
-            let active = self.editor.tool == Tool::Place(m.key.clone());
+        // Own things first: there are few of them, and they were added for a reason.
+        let project = self.editor.project();
+        let own = project.models.iter().map(|m| (m, Source::Project));
+        let shelf = self.on_shelf().map(|m| (m, Source::Shelf));
+        let builtin = roomio_core::catalog::models().iter().map(|m| (m, Source::Program));
+        let models: Vec<_> =
+            own.chain(shelf).chain(builtin).map(|(m, from)| (m.clone(), from)).collect();
+        let rows = models.into_iter().enumerate().map(|(i, (m, from))| {
+            let active = match from {
+                Source::Shelf => self.editor.is_bringing(&m.asset),
+                _ => self.editor.tool == Tool::Place(m.key.clone()),
+            };
             let [w, d, h] = m.size.map(|v| units.length(v));
-            let own = self.editor.project().models.iter().any(|o| o.key == m.key);
             div()
                 .id(("model", i))
                 .p(space::S)
@@ -589,26 +645,36 @@ impl Workspace {
                         .overflow_hidden()
                         .children(self.preview(&m.asset)),
                 )
-                .child(div().truncate().child(m.name))
+                .child(div().truncate().child(m.name.clone()))
                 .child(
                     div()
                         .text_size(text::LABEL)
                         .when(!active, |d| d.text_color(p.ink_soft))
                         .child(format!("{w} × {d} × {h}")),
                 )
-                .when(own && active, |d| {
+                .when(from != Source::Program && active, |d| {
                     d.child(button(("remove-model", i)).label("Remove").on_click({
                         let key = m.key.clone();
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.editor.set_tool(Tool::Select);
-                            this.run(Command::RemoveModel { key: key.clone() }, cx);
+                            match from {
+                                Source::Shelf => this.remove_from_shelf(&key),
+                                _ => this.run(Command::RemoveModel { key: key.clone() }, cx),
+                            }
                             this.report(window, cx);
+                            cx.notify();
                         })
                     }))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.tool(Tool::Place(m.key.clone()), window, cx)
+                    if from != Source::Shelf {
+                        return this.tool(Tool::Place(m.key.clone()), window, cx);
+                    }
+                    this.place_from_shelf(&m);
+                    window.focus(&this.focus, cx);
+                    this.report(window, cx);
+                    cx.notify();
                 }))
         });
         let rows: Vec<_> = rows.collect();
@@ -954,11 +1020,12 @@ impl Render for Workspace {
 pub fn open(
     store: Store,
     settings: SettingsFile,
+    shelf: Shelf,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> Entity<Root> {
     crate::recent::remember(store.path());
-    let view = cx.new(|cx| Workspace::new(store, settings, window, cx));
+    let view = cx.new(|cx| Workspace::new(store, settings, shelf, window, cx));
     cx.new(|cx| Root::new(view, window, cx))
 }
 
