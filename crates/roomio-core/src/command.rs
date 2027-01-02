@@ -188,6 +188,9 @@ pub enum Command {
         at: Pt,
         #[serde(default)]
         rotation: f64,
+        /// Swaps left and right of the model.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flipped: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<[f64; 3]>,
         #[serde(default)]
@@ -206,6 +209,9 @@ pub enum Command {
         at: Option<Pt>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rotation: Option<f64>,
+        /// Whether left and right of the model are swapped.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flipped: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<[f64; 3]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -645,7 +651,18 @@ impl Project {
                 self.floors[f].check_opening(&opening)?;
                 self.floors[f].openings[o] = opening;
             }
-            AddItem { floor, model, at, rotation, size, elevation, name, material, light } => {
+            AddItem {
+                floor,
+                model,
+                at,
+                rotation,
+                flipped,
+                size,
+                elevation,
+                name,
+                material,
+                light,
+            } => {
                 let f = self.floor_index(floor)?;
                 let Some(source) = self.model(&model) else {
                     return Err(CommandError::UnknownKey { what: "model", key: model });
@@ -660,6 +677,7 @@ impl Project {
                     model,
                     at: point(at)?,
                     rotation: finite(rotation)?.rem_euclid(360.0),
+                    flipped,
                     elevation: within(elevation, 0.0, 20_000.0, "elevation")?,
                     material: self.checked_material(material)?,
                     light: check_light(light)?,
@@ -668,7 +686,7 @@ impl Project {
                 self.floors[f].items.push(item);
                 return Ok(vec![id]);
             }
-            UpdateItem { id, at, rotation, size, elevation, name, material, light } => {
+            UpdateItem { id, at, rotation, flipped, size, elevation, name, material, light } => {
                 let (f, i) = self.find("item", id, |f| f.items.iter().position(|i| i.id == id))?;
                 let material = self.changed_material(material)?;
                 let item = &mut self.floors[f].items[i];
@@ -677,6 +695,7 @@ impl Project {
                     &mut item.rotation,
                     rotation.map(finite).transpose()?.map(|r| r.rem_euclid(360.0)),
                 );
+                set(&mut item.flipped, flipped);
                 set(&mut item.size, size.map(check_size).transpose()?);
                 set(
                     &mut item.elevation,
@@ -1270,6 +1289,7 @@ mod tests {
             model: "sofa".into(),
             at: pt(x, 1000.),
             rotation: 0.,
+            flipped: false,
             size: None,
             elevation: 0.,
             name: None,
@@ -1291,6 +1311,7 @@ mod tests {
             model: model.into(),
             at: pt(0., 0.),
             rotation: 0.,
+            flipped: false,
             size: None,
             elevation: 0.,
             name: None,

@@ -256,6 +256,10 @@ fn draws_an_apartment() {
     app.click(400.0, 420.0);
     assert_eq!(app.saved().floors[0].items.len(), 1);
     app.shot("item");
+    app.keys("m");
+    assert!(app.saved().floors[0].items[0].flipped);
+    app.key("z", Modifiers { control: true, ..Default::default() });
+    assert!(!app.saved().floors[0].items[0].flipped);
 
     let count = app.saved().floors[0].items.len();
     app.key("z", Modifiers { control: true, ..Default::default() });

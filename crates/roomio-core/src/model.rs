@@ -163,6 +163,9 @@ pub struct Item {
     /// Degrees, clockwise on the plan.
     #[serde(default)]
     pub rotation: f64,
+    /// Left and right of the model are swapped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flipped: bool,
     /// Width, depth, height.
     pub size: [f64; 3],
     /// Height of its base above the floor. For what hangs, how far it is let

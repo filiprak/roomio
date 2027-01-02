@@ -756,6 +756,7 @@ impl Editor {
                     model,
                     at,
                     rotation,
+                    flipped: false,
                     size: None,
                     elevation: 0.0,
                     name: None,
@@ -994,6 +995,28 @@ impl Editor {
         self.commit(items.iter().map(turned).collect());
     }
 
+    /// Swaps left and right of the selected items. Several become the mirror
+    /// image of the whole group, as seen on the plan.
+    pub fn flip_selection(&mut self) {
+        let items = self.selected_items();
+        let Some((low, high)) = geom::bounds(items.iter().flat_map(Item::footprint)) else {
+            return;
+        };
+        let group = items.len() > 1;
+        let flip = |i: &Item| Command::UpdateItem {
+            id: i.id,
+            at: group.then(|| pt(low.x + high.x - i.at.x, i.at.y)),
+            rotation: group.then_some(-i.rotation),
+            flipped: Some(!i.flipped),
+            size: None,
+            elevation: None,
+            name: None,
+            material: None,
+            light: None,
+        };
+        self.commit(items.iter().map(flip).collect());
+    }
+
     /// Places copies of the selected items next to them.
     pub fn duplicate_selection(&mut self) {
         let items = self.selected_items();
@@ -1009,6 +1032,7 @@ impl Editor {
             at: i.at + by,
             model: i.model,
             rotation: i.rotation,
+            flipped: i.flipped,
             size: Some(i.size),
             elevation: i.elevation,
             name: Some(i.name),
@@ -1025,6 +1049,7 @@ impl Editor {
             id: i.id,
             at: None,
             rotation: None,
+            flipped: None,
             size: None,
             elevation: None,
             name: None,
@@ -1046,6 +1071,7 @@ fn update_item(id: Id, at: Option<Pt>, rotation: Option<f64>) -> Command {
         id,
         at,
         rotation,
+        flipped: None,
         size: None,
         elevation: None,
         name: None,
@@ -1198,8 +1224,12 @@ mod tests {
         let handle = d.e.handle(&d.floor().items[0]);
         d.drag((handle.x, handle.y), (500., 1710.));
         assert_eq!(d.floor().items[0].rotation, 90.);
+        d.e.flip_selection();
+        let i = &d.floor().items[0];
+        assert!(i.flipped && i.rotation == 90., "it stays where it is");
         d.e.duplicate_selection();
         assert_eq!(d.floor().items.len(), 2);
+        assert!(d.floor().items[1].flipped);
         d.e.delete_selection();
         assert_eq!(d.floor().items.len(), 1);
     }
@@ -1233,6 +1263,10 @@ mod tests {
         assert_eq!(d.e.store.revision(), before + 1, "one undo step");
         d.e.turn_selection();
         assert_eq!(at(&d), [pt(3000., -1000.), pt(3000., 0.), pt(3000., 5000.)]);
+        d.e.flip_selection();
+        assert_eq!(at(&d), [pt(3000., -1000.), pt(3000., 0.), pt(3000., 5000.)]);
+        assert_eq!(d.floor().items[0].rotation, 270., "mirrored as a group");
+        d.e.with_store(Store::undo);
         d.e.with_store(Store::undo);
         d.e.nudge(pt(0., -1.), true);
         assert_eq!(at(&d)[2], pt(6000., 1990.));

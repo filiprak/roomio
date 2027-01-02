@@ -429,6 +429,7 @@ impl Workspace {
                 "p" => self.editor.set_tool(Tool::Patch),
                 "f" => self.library = !self.library,
                 "t" if !self.in_3d => self.editor.turn_selection(),
+                "m" if !self.in_3d => self.editor.flip_selection(),
                 "g" => self.change_settings(|s| s.grid = !s.grid, window, cx),
                 "u" => self.change_settings(|s| s.outlines = !s.outlines, window, cx),
                 "l" => self.change_settings(|s| s.realistic = !s.realistic, window, cx),

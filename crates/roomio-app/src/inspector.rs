@@ -228,6 +228,7 @@ impl Workspace {
             id,
             at: None,
             rotation,
+            flipped: None,
             size,
             elevation,
             name,
@@ -603,6 +604,7 @@ impl Workspace {
             id,
             at: None,
             rotation: None,
+            flipped: None,
             size: None,
             elevation: None,
             name: None,
@@ -660,6 +662,10 @@ impl Workspace {
             .gap(space::S)
             .child(button("turn").label("Turn 90°").on_click(cx.listener(|this, _, _, cx| {
                 this.editor.turn_selection();
+                cx.notify();
+            })))
+            .child(button("flip").label("Flip").on_click(cx.listener(|this, _, _, cx| {
+                this.editor.flip_selection();
                 cx.notify();
             })))
             .child(button("copy").label("Duplicate").on_click(cx.listener(|this, _, _, cx| {
@@ -811,6 +817,7 @@ fn set_light(id: Id, lumens: f64) -> Command {
         id,
         at: None,
         rotation: None,
+        flipped: None,
         size: None,
         elevation: None,
         name: None,

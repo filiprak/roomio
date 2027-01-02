@@ -38,6 +38,7 @@ fn builtin(name: &str) -> Option<&'static [u8]> {
 #[derive(Default, Clone)]
 pub struct Library {
     models: HashMap<String, Option<Arc<Model3d>>>,
+    flipped: HashMap<String, Option<Arc<Model3d>>>,
     pictures: HashMap<String, Option<Arc<Picture>>>,
 }
 
@@ -58,6 +59,20 @@ impl Library {
                 model.ok().map(Arc::new)
             })
             .clone()
+    }
+
+    /// The model with left and right swapped.
+    pub fn flipped_model(
+        &mut self,
+        name: &str,
+        fetch: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Option<Arc<Model3d>> {
+        if let Some(known) = self.flipped.get(name) {
+            return known.clone();
+        }
+        let model = self.model(name, fetch).map(|m| Arc::new(m.flipped()));
+        self.flipped.insert(name.into(), model.clone());
+        model
     }
 
     pub fn picture(

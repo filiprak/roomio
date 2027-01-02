@@ -80,6 +80,11 @@ fn builds_and_furnishes_an_apartment() {
     h.ok(&["window", "@", "--wall", &top, "--width", "1.5m"]);
     let item = h.ok(&["item", "add", "@", "sofa", "--at", "2m,1m", "--rotate", "-90"]);
     assert_eq!(item["created"][0]["kind"], "item");
+    let id = item["created"][0]["id"].to_string();
+    h.ok(&["item", "set", "@", &id, "--flipped", "true"]);
+    assert_eq!(h.floor()["items"][0]["flipped"], true);
+    h.ok(&["item", "set", "@", &id, "--flipped", "false"]);
+    assert!(h.floor()["items"][0]["flipped"].is_null());
     h.ok(&["room", "set", "@", "living", "--floor", "tile", "--walls", "paint-sage"]);
     h.ok(&["room", "resize", "@", "Living", "--width", "5m"]);
     let f = h.floor();

@@ -71,11 +71,12 @@ pub fn report(r: &Report) -> String {
             let room = i.room.map_or("outside".into(), |r| format!("in room {r}"));
             let _ = writeln!(
                 s,
-                "  item {}: {} at ({}), turned {}°, {room}",
+                "  item {}: {} at ({}), turned {}°{}, {room}",
                 i.item.id,
                 i.item.name,
                 point(i.item.at),
-                i.item.rotation
+                i.item.rotation,
+                if i.item.flipped { ", flipped" } else { "" }
             );
         }
     }

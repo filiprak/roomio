@@ -132,7 +132,10 @@ impl Scene {
                 .collect();
             for item in &floor.items {
                 let asset = project.model(&item.model).map(|m| m.asset.clone());
-                let model = asset.and_then(|a| library.model(&a, fetch));
+                let model = asset.and_then(|a| match item.flipped {
+                    true => library.flipped_model(&a, fetch),
+                    false => library.model(&a, fetch),
+                });
                 let replaced = item
                     .material
                     .as_ref()
@@ -435,6 +438,31 @@ mod tests {
         assert!((lamps[3].center.z - lamps[0].center.z - 0.45).abs() < 1e-3);
         let lumens: f32 = lamps.iter().map(|l| l.light.z * PI * l.radius * l.radius * 100.0).sum();
         assert!((lumens - 150.0).abs() < 1.0, "{lumens}");
+    }
+
+    #[test]
+    fn flipped_furniture_is_a_mirror_image() {
+        let mut project = Project::new("x");
+        let add = serde_json::json!([
+            {"op": "add_item", "model": "induction-hob", "at": [0, 0]},
+            {"op": "add_item", "model": "kitchen-oven", "at": [0, 0]},
+            {"op": "add_item", "model": "induction-hob", "at": [0, 0], "flipped": true},
+            {"op": "add_item", "model": "kitchen-oven", "at": [0, 0], "flipped": true},
+        ]);
+        project.apply(&serde_json::from_value::<Vec<Command>>(add).unwrap()).unwrap();
+        let scene = Scene::build(&project, None, &mut Library::default(), &|_| None);
+        let (usual, flipped) = scene.draws.split_at(scene.draws.len() / 2);
+        for (a, b) in usual.iter().zip(flipped) {
+            assert!(b.transform.determinant() > 0.0, "no renderer has to care");
+            for (p, q) in a.mesh.positions.iter().zip(&b.mesh.positions) {
+                assert_eq!([-p[0], p[1], p[2]], *q);
+            }
+            for t in b.mesh.indices.as_chunks::<3>().0 {
+                let [p, q, r] = t.map(|i| Vec3::from(b.mesh.positions[i as usize]));
+                let n: Vec3 = t.iter().map(|i| Vec3::from(b.mesh.normals[*i as usize])).sum();
+                assert!((q - p).cross(r - p).dot(n) > -1e-9, "the outside stays outside");
+            }
+        }
     }
 
     /// Lowest and highest point of the only item.

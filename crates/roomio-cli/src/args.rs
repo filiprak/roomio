@@ -516,6 +516,9 @@ pub struct ItemLook {
     /// Degrees, clockwise
     #[arg(long, allow_negative_numbers = true)]
     pub rotate: Option<f64>,
+    /// Swap left and right, or put them back with `false`
+    #[arg(long)]
+    pub flipped: Option<bool>,
     /// Width, depth and height, e.g. 2m,90cm,80cm
     #[arg(long)]
     pub size: Option<String>,

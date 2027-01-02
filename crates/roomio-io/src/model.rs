@@ -147,6 +147,18 @@ impl Model3d {
         })
     }
 
+    /// The same with left and right swapped.
+    pub fn flipped(&self) -> Self {
+        let parts = self.parts.iter().map(|part| {
+            let mut mesh = Mesh::clone(&part.mesh);
+            mesh.positions.iter_mut().chain(&mut mesh.normals).for_each(|v| v[0] = -v[0]);
+            // Otherwise it would show its inside.
+            mesh.indices.as_chunks_mut::<3>().0.iter_mut().for_each(|t| t.swap(1, 2));
+            Part3d { mesh: Arc::new(mesh), surface: part.surface.clone() }
+        });
+        Self { parts: parts.collect(), size: self.size }
+    }
+
     pub fn triangles(&self) -> usize {
         self.parts.iter().map(|p| p.mesh.indices.len() / 3).sum()
     }
