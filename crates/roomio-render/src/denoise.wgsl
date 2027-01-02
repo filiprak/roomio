@@ -5,7 +5,10 @@
 @group(2) @binding(0) var<storage, read_write> before: array<vec4f>;
 @group(2) @binding(1) var<storage, read_write> after: array<vec4f>;
 @group(2) @binding(2) var<uniform> spacing: vec4u;
+/// The surface in the middle of each pixel. a: how much it is selected
 @group(2) @binding(3) var picture: texture_storage_2d<rgba16float, write>;
+/// What else is in the pixel. a: its share of the area
+@group(2) @binding(4) var rest: texture_storage_2d<rgba16float, write>;
 
 fn index(p: vec2i) -> u32 {
     return u32(p.y) * view.size.x + u32(p.x);
@@ -15,12 +18,17 @@ fn inside(p: vec2i) -> bool {
     return all(p >= vec2i(0)) && all(p < vec2i(view.size.xy));
 }
 
+/// Number of samples of the surface in the middle of a pixel.
+fn samples_of(i: u32) -> f32 {
+    return f32(view.size.w) - beside[i].rest.w;
+}
+
 fn surface_color(i: u32) -> vec3f {
-    return max(color_sum[i].rgb / f32(view.size.w), vec3f(0.02));
+    return max(color_sum[i].rgb / samples_of(i), vec3f(0.02));
 }
 
 fn plain_light(i: u32) -> vec3f {
-    return light_sum[i].rgb / f32(view.size.w) / surface_color(i);
+    return light_sum[i].rgb / samples_of(i) / surface_color(i);
 }
 
 @compute @workgroup_size(8, 8)
@@ -30,7 +38,7 @@ fn prepare(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let i = index(p);
-    let samples = f32(view.size.w);
+    let samples = samples_of(i);
     let light = plain_light(i);
     let mean = brightness(light);
     var variance = max(light_sum[i].w / samples - mean * mean, 0.0) / samples;
@@ -119,5 +127,7 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
         let i = index(p);
         let light = before[i].rgb * surface_color(i);
         textureStore(picture, p, vec4f(light, color_sum[i].w / f32(view.size.w)));
+        let other = beside[i].rest;
+        textureStore(rest, p, vec4f(other.rgb / max(other.w, 1.0), other.w / f32(view.size.w)));
     }
 }

@@ -43,8 +43,8 @@ impl Meter {
         let (all, storage) = (Self::SIZE * Self::SIZE, wgpu::BufferUsages::STORAGE);
         let light = buffer(all, storage | wgpu::BufferUsages::COPY_SRC);
         // The shader shares its layout with others, which write more.
-        let unused = [buffer(1, storage), buffer(1, storage)];
-        let sums = [&light, &unused[0], &unused[1]].map(|b| b.as_entire_binding());
+        let unused = [1, 1, 2].map(|size| buffer(size, storage));
+        let sums = [&light, &unused[0], &unused[1], &unused[2]].map(|b| b.as_entire_binding());
         Self {
             pipeline,
             sums: bind(d, sums_layout, &sums),

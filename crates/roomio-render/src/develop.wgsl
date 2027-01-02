@@ -1,7 +1,9 @@
 // Turns measured light into a displayable picture.
 
-// Alpha says how much a pixel glows because it is selected.
-@group(0) @binding(0) var light: texture_2d<f32>;
+// A pixel can show the edge of something bright in front of something dark. Each
+// part is developed on its own before they are mixed, or the bright one would
+// outshine the other however little there is of it, and edges look like stairs.
+
 // x: brightness
 @group(0) @binding(1) var<uniform> settings: vec4f;
 
@@ -27,9 +29,8 @@ fn neutral(c: vec3f) -> vec3f {
     return mix(color, vec3f(new_peak), gray);
 }
 
-@fragment
-fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
-    let c = textureLoad(light, vec2i(at.xy), 0);
+/// Alpha says how much a pixel glows because it is selected.
+fn develop(c: vec4f) -> vec3f {
     let glow = vec3f(1.0, 0.56, 0.02) * c.a;
-    return vec4f(neutral(max(c.rgb * settings.x + glow, vec3f(0.0))), 1.0);
+    return neutral(max(c.rgb * settings.x + glow, vec3f(0.0)));
 }

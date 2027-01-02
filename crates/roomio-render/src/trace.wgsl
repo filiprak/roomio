@@ -709,6 +709,10 @@ struct Sample {
     distance: f32,
     // Starts inside something solid
     buried: bool,
+    // Where the first thing behind any glass faces, and how far away it is, if
+    // the path went there. All 0 for the sky.
+    first: vec4f,
+    has_first: bool,
 }
 
 /// Rare very bright samples would show as dots for a long time.
@@ -747,7 +751,7 @@ struct Path {
 /// likely it was to choose this direction for light scattered there, or negative
 /// for an eye.
 fn begin(eye: vec3f, ray: vec3f, likely: f32) -> Path {
-    let out = Sample(vec3f(0.0), vec3f(1.0), 0.0, vec3f(0.0), FAR, false);
+    let out = Sample(vec3f(0.0), vec3f(1.0), 0.0, vec3f(0.0), FAR, false, vec4f(0.0), false);
     let bounce = select(0, 1, likely > 0.0);
     let direct = likely <= 0.0;
     return Path(out, eye, ray, vec3f(1.0), bounce, 0, direct, direct, eye, likely, 0.0);
@@ -778,6 +782,7 @@ fn step_on(path: ptr<function, Path>, hit: Hit) -> bool {
     path.steps++;
     if hit.t >= FAR {
         if path.direct {
+            path.out.has_first = true;
             path.out.light += background(path.o, path.d, path.weight);
         } else {
             var share = 1.0;
@@ -834,6 +839,10 @@ fn step_on(path: ptr<function, Path>, hit: Hit) -> bool {
         }
     }
 
+    if path.direct && bitcast<u32>(t.b.w) != CLEAR {
+        path.out.first = vec4f(side, path.travelled);
+        path.out.has_first = true;
+    }
     if path.steps == 1 && !front {
         path.out.buried = true;
         // It is dark in there, and a path would take long to find out.
@@ -932,6 +941,35 @@ fn step_on(path: ptr<function, Path>, hit: Hit) -> bool {
     return path.steps < MAX_STEPS;
 }
 
+/// The first thing behind any glass, like `Sample.first`.
+fn first_behind(eye: vec3f, d: vec3f) -> vec4f {
+    var travelled = 0.0;
+    for (var i = 0; i < MAX_STEPS; i++) {
+        let hit = trace(eye + d * travelled, d, true, true).hit;
+        if hit.t >= FAR {
+            break;
+        }
+        let t = triangles[hit.triangle];
+        travelled += hit.t;
+        if bitcast<u32>(t.b.w) != CLEAR {
+            let face = normalize(cross(t.b.xyz, t.c.xyz));
+            return vec4f(select(-face, face, dot(face, d) < 0.0), travelled);
+        }
+        travelled += SKIN;
+    }
+    return vec4f(0.0);
+}
+
+/// Whether something goes on from the surface in the middle of a pixel, without
+/// a gap or a sharp corner. Round things do.
+fn goes_on(middle: vec4f, first: vec4f, ray: vec3f) -> bool {
+    if first.w == 0.0 || all(middle == vec4f(0.0)) {
+        return first.w == 0.0 && all(middle == vec4f(0.0));
+    }
+    let off = dot(middle.xyz, view.eye.xyz + ray * first.w) - middle.w;
+    return dot(middle.xyz, first.xyz) > 0.8 && abs(off) < 0.003 * first.w + 1e-3;
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let at = vec2u(id.x, id.y + view.size.z);
@@ -942,6 +980,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     pixel = hash(at.x ^ hash(at.y));
     sample_number = view.size.w;
     var path = look(at);
+    let ray = path.d;
     // One sample at a time: pixels work in groups that wait for each other, and
     // wait least if all are at the same step of their paths.
     follow(&path);
@@ -950,16 +989,25 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let ok = all(s.light >= vec3f(0.0)) && all(s.light < vec3f(1e6));
     let new_light = select(vec3f(0.0), s.light, ok);
     let plain = brightness(new_light / max(s.color, vec3f(0.02)));
-    var light = vec4f(new_light, plain * plain);
-    var color = vec4f(s.color, s.selected);
+    let light = vec4f(new_light, plain * plain);
+    // What is mirrored in glass belongs to what one sees through it.
+    var first = s.first;
+    if !s.has_first {
+        first = first_behind(view.eye.xyz, ray);
+    }
     if sample_number == 0u {
         shape[i] = vec4f(s.normal, min(s.distance, 1e4));
+        let plane = dot(first.xyz, view.eye.xyz + ray * first.w);
+        beside[i] = Beside(vec4f(first.xyz, plane), vec4f(0.0));
+        light_sum[i] = light;
+        color_sum[i] = vec4f(s.color, s.selected);
+    } else if goes_on(beside[i].middle, first, ray) {
+        light_sum[i] += light;
+        color_sum[i] += vec4f(s.color, s.selected);
     } else {
-        light += light_sum[i];
-        color += color_sum[i];
+        beside[i].rest += vec4f(new_light, 1.0);
+        color_sum[i].w += s.selected;
     }
-    light_sum[i] = light;
-    color_sum[i] = color;
 }
 
 /// Starts a path from the eye through a pixel.

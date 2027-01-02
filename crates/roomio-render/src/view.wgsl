@@ -36,6 +36,18 @@ fn brightness(c: vec3f) -> f32 {
     return dot(c, vec3f(0.2126, 0.7152, 0.0722));
 }
 
+/// What is in a pixel besides the surface in its middle.
+struct Beside {
+    // The plane of the surface in the middle: where it faces, and how far along
+    // that way it is from the origin. All 0 for the sky.
+    middle: vec4f,
+    // Sum of the light of all samples that hit something else, and their number
+    rest: vec4f,
+}
+
+// Only for pictures. The sums of light and colour leave these samples out.
+@group(1) @binding(3) var<storage, read_write> beside: array<Beside>;
+
 /// Direction through a point of the picture, in pixels.
 fn view_ray(at: vec2f) -> vec3f {
     let p = at / vec2f(view.size.xy) * 2.0 - 1.0;

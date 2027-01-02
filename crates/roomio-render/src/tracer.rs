@@ -114,6 +114,7 @@ struct Targets {
     output: Target,
     sums: wgpu::BindGroup,
     rounds: Vec<wgpu::BindGroup>,
+    finish: wgpu::BindGroup,
     develop: wgpu::BindGroup,
 }
 
@@ -135,6 +136,7 @@ pub struct Tracer {
     model_layout: wgpu::BindGroupLayout,
     pub(crate) sums_layout: wgpu::BindGroupLayout,
     pub(crate) round_layout: wgpu::BindGroupLayout,
+    finish_layout: wgpu::BindGroupLayout,
     pub(crate) model: Option<GpuModel>,
     targets: Option<Targets>,
     /// What the samples so far are of.
@@ -248,8 +250,9 @@ impl Tracer {
             "model",
             &[uniform, read, read, read, read, read, read, read, outside, filtering, write],
         );
-        let sums_layout = layout("sums", &[write; 3]);
+        let sums_layout = layout("sums", &[write; 4]);
         let round_layout = layout("round", &[write, write, uniform, picture]);
+        let finish_layout = layout("finish", &[write, write, uniform, picture, picture]);
         let pipeline = |module, entry, groups: &[Option<&wgpu::BindGroupLayout>]| {
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
@@ -302,8 +305,8 @@ impl Tracer {
             map_sun: pipeline(&trace_shader, "map_sun", &[model]),
             prepare: pipeline(&denoise_shader, "prepare", &all),
             smooth: pipeline(&denoise_shader, "smooth_out", &all),
-            finish: pipeline(&denoise_shader, "finish", &all),
-            develop: Develop::new(d),
+            finish: pipeline(&denoise_shader, "finish", &[model, sums, Some(&finish_layout)]),
+            develop: Develop::traced(d),
             meter: Meter::new(
                 d,
                 pipeline(&trace_shader, "meter", &[model, sums, Some(&spots_layout)]),
@@ -317,6 +320,7 @@ impl Tracer {
             model_layout,
             sums_layout,
             round_layout,
+            finish_layout,
             model: None,
             targets: None,
             subject: None,
@@ -479,8 +483,7 @@ impl Tracer {
                 pass.dispatch_workgroups(x, y, 1);
             }
             pass.set_pipeline(&self.finish);
-            // The last round wrote what this one reads.
-            pass.set_bind_group(2, &targets.rounds[0], &[]);
+            pass.set_bind_group(2, &targets.finish, &[]);
             pass.dispatch_workgroups(x, y, 1);
         }
         let output = &targets.output.view;
@@ -590,10 +593,10 @@ impl Tracer {
         }
         let size = width as u64 * height as u64 * 16;
         ensure!(
-            size <= limits.max_storage_buffer_binding_size,
+            size * 2 <= limits.max_storage_buffer_binding_size,
             "{width} × {height} is too large for a realistic picture on this computer"
         );
-        let buffer = |label| {
+        let buffer = |label, size| {
             d.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size,
@@ -601,9 +604,9 @@ impl Tracer {
                 mapped_at_creation: false,
             })
         };
-        let light = d
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("light"),
+        let texture = |label| {
+            d.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
                 size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -613,9 +616,12 @@ impl Tracer {
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             })
-            .create_view(&Default::default());
-        let sums = [buffer("light sum"), buffer("color sum"), buffer("shape")];
-        let (a, b) = (buffer("smooth a"), buffer("smooth b"));
+            .create_view(&Default::default())
+        };
+        let (light, rest) = (texture("light"), texture("rest"));
+        let sums = [("light sum", 1), ("color sum", 1), ("shape", 1), ("beside", 2)]
+            .map(|(label, parts)| buffer(label, size * parts));
+        let (a, b) = (buffer("smooth a", size), buffer("smooth b", size));
         // Round 0 only writes, to b; the others take turns.
         let rounds = self.spacings.iter().enumerate().map(|(i, spacing)| {
             let (before, after) = if i % 2 == 0 { (&a, &b) } else { (&b, &a) };
@@ -627,11 +633,20 @@ impl Tracer {
             ];
             bind(d, &self.round_layout, &resources)
         });
+        // The last round wrote what this one reads.
+        let finish = [
+            a.as_entire_binding(),
+            b.as_entire_binding(),
+            self.spacings[0].as_entire_binding(),
+            wgpu::BindingResource::TextureView(&light),
+            wgpu::BindingResource::TextureView(&rest),
+        ];
         self.targets = Some(Targets {
             output: Target::new(&self.gpu, width, height),
             sums: bind(d, &self.sums_layout, &sums.each_ref().map(|b| b.as_entire_binding())),
             rounds: rounds.collect(),
-            develop: self.develop.bind(d, &light),
+            finish: bind(d, &self.finish_layout, &finish),
+            develop: self.develop.bind(d, &[&light, &rest]),
         });
         Ok(())
     }
@@ -914,6 +929,45 @@ mod tests {
         for (a, b) in aimed.iter().zip(patient) {
             assert!((a - b).abs() < 4.0, "{aimed:?} {patient:?}");
         }
+    }
+
+    /// How far off the worst hundredth of the pixels is on average from a picture
+    /// that is four times as large. Those are at edges.
+    fn roughness(small: &Frame, large: &Frame) -> f32 {
+        let linear = |v: u8| (v as f32 / 255.0).powf(2.2);
+        let mut off: Vec<f32> = (0..small.width * small.height)
+            .map(|i| {
+                let (x, y) = (i % small.width * 4, i / small.width * 4);
+                let parts = (0..16).map(|j| {
+                    let at = (y + j / 4) * large.width + x + j % 4;
+                    linear(large.bgra[at as usize * 4 + 1])
+                });
+                let mean = (parts.sum::<f32>() / 16.0).powf(1.0 / 2.2) * 255.0;
+                (mean - small.bgra[i as usize * 4 + 1] as f32).abs()
+            })
+            .collect();
+        off.sort_by(|a, b| b.total_cmp(a));
+        let worst = off.len() / 100;
+        off[..worst].iter().sum::<f32>() / worst as f32
+    }
+
+    #[test]
+    fn edges_are_smooth() {
+        let (scene, camera, o) = apartment(Time::Day);
+        let o = Options { width: 240, height: 160, exposure: 2.0, ..o };
+        let large = Options { width: 960, height: 640, ..o.clone() };
+        let gpu = Gpu::new().unwrap();
+        let mut renderer = crate::Renderer::on(gpu.clone()).unwrap();
+        let mut quick = |o| renderer.render(&scene, &camera, o).unwrap();
+        let quick = roughness(&quick(&o), &quick(&large));
+        let mut tracer = Tracer::on(gpu);
+        let mut exact = |o| {
+            tracer.refine(&scene, &camera, o, 96, Duration::MAX).unwrap();
+            tracer.picture().unwrap()
+        };
+        let exact = roughness(&exact(&o), &exact(&large));
+        // Mixing light before developing it makes them about 35 and 41.
+        assert!(quick < 20.0 && exact < 31.0, "{quick} {exact}");
     }
 
     #[test]

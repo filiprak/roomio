@@ -129,7 +129,6 @@ struct GpuPicture {
 struct Targets {
     output: Target,
     light: wgpu::TextureView,
-    resolved: wgpu::TextureView,
     depth: wgpu::TextureView,
     develop: wgpu::BindGroup,
 }
@@ -377,7 +376,7 @@ impl Renderer {
             backdrop,
             shadow,
             line,
-            develop: Develop::new(d),
+            develop: Develop::samples(d),
             globals,
             scene_layout,
             light_layout,
@@ -551,10 +550,11 @@ impl Renderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &targets.light,
                     depth_slice: None,
-                    resolve_target: Some(&targets.resolved),
+                    // Mixed when it is developed.
+                    resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Discard,
+                        store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: Some(depth_attachment(&targets.depth, 0.0)),
@@ -711,12 +711,11 @@ impl Renderer {
             return;
         }
         let d = &self.gpu.device;
-        let resolved = texture_view(d, "resolved", width, height, LIGHT, 1);
-        let develop = self.develop.bind(d, &resolved);
+        let light = texture_view(d, "light", width, height, LIGHT, SAMPLES);
+        let develop = self.develop.bind(d, &[&light]);
         self.targets = Some(Targets {
             output: Target::new(&self.gpu, width, height),
-            light: texture_view(d, "light", width, height, LIGHT, SAMPLES),
-            resolved,
+            light,
             depth: texture_view(d, "depth", width, height, DEPTH, SAMPLES),
             develop,
         });
@@ -742,11 +741,7 @@ fn texture_view(
         sample_count: samples,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: if samples > 1 {
-            wgpu::TextureUsages::RENDER_ATTACHMENT
-        } else {
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
-        },
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
         texture_binding_view_dimension: None,
     })

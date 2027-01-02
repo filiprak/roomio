@@ -47,6 +47,9 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 - How bright pictures are indoors depends on where one stands, never on what is in view:
   `Tracer::meter` gives stops to add to `Options::exposure`. The app gets used to them bit by
   bit (`Eyes`) and fades from the quick picture to the exact one (`Fade`).
+- Edges are smooth because the parts of a pixel are developed (exposure, tone mapping) before they
+  are mixed, never after. For `Renderer` these are its samples, for `Tracer` the surface in the
+  middle and the rest (`Beside`), which the denoiser leaves alone.
 - `Renderer` draws every frame while things move. `Tracer` follows light: `bake` lights the
   surfaces for the renderer (a lightmap, without direct sun), `refine` perfects a still view.
   Anything visible has to be added to both. The tracer uses its own ray tree in compute

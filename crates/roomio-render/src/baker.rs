@@ -248,7 +248,8 @@ impl Tracer {
                 texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
-        let sums = [buffer(), buffer(), buffer()];
+        // The last one is only for pictures.
+        let sums = [buffer(), buffer(), buffer(), init(&[0; 32], wgpu::BufferUsages::STORAGE)];
         let (a, b) = (buffer(), buffer());
         // Round 0 only writes, to b; the others take turns.
         let rounds = (0..=ROUNDS).map(|i| {

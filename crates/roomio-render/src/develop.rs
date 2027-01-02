@@ -9,33 +9,45 @@ pub(crate) struct Develop {
 }
 
 impl Develop {
-    pub fn new(d: &wgpu::Device) -> Self {
-        let shader = d.create_shader_module(wgpu::include_wgsl!("develop.wgsl"));
-        let visibility = wgpu::ShaderStages::FRAGMENT;
+    /// For the samples of the renderer.
+    pub fn samples(d: &wgpu::Device) -> Self {
+        Self::new(d, include_str!("develop_samples.wgsl"), &[(0, true)])
+    }
+
+    /// For the surface in the middle of each pixel, and what else is in it.
+    pub fn traced(d: &wgpu::Device) -> Self {
+        Self::new(d, include_str!("develop_traced.wgsl"), &[(0, false), (2, false)])
+    }
+
+    /// Takes the bindings of the textures, and whether they have many samples.
+    fn new(d: &wgpu::Device, parts: &str, textures: &[(u32, bool)]) -> Self {
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("develop"),
+            source: wgpu::ShaderSource::Wgsl([include_str!("develop.wgsl"), parts].concat().into()),
+        });
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
+        let settings = wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let mut entries = vec![entry(1, settings)];
+        entries.extend(textures.iter().map(|(binding, multisampled)| {
+            let texture = wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: *multisampled,
+            };
+            entry(*binding, texture)
+        }));
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("develop"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &entries,
         });
         let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("develop"),
@@ -71,17 +83,17 @@ impl Develop {
         Self { pipeline, settings }
     }
 
-    pub fn bind(&self, d: &wgpu::Device, light: &wgpu::TextureView) -> wgpu::BindGroup {
+    /// Takes the textures in the order of their bindings.
+    pub fn bind(&self, d: &wgpu::Device, textures: &[&wgpu::TextureView]) -> wgpu::BindGroup {
+        let mut entries =
+            vec![wgpu::BindGroupEntry { binding: 1, resource: self.settings.as_entire_binding() }];
+        entries.extend([0, 2].into_iter().zip(textures).map(|(binding, view)| {
+            wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) }
+        }));
         d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("develop"),
             layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(light),
-                },
-                wgpu::BindGroupEntry { binding: 1, resource: self.settings.as_entire_binding() },
-            ],
+            entries: &entries,
         })
     }
 
