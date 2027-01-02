@@ -44,6 +44,7 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
   built in and committed (`catalog.rs`, `make_assets`); all others go to the person's library
   (`roomio_store::Shelf`, `~/.local/share/roomio/models`, `roomio library add`) and never into
   this repository. The app watches that folder. Placing a model copies it into the project.
+  The skill `furniture-from-url` makes a model from the page of a product.
 - Files come in through `roomio_io::import`, used by the app and the CLI alike.
 - `gpui_platform` opens no window without its `wayland` feature, and says nothing. Its `x11`
   feature does not build in 0.3.0 (missing `zed-xim` release), so the app needs Wayland.
