@@ -885,6 +885,27 @@ fn look(at: vec2u) -> Path {
     return begin(view.eye.xyz, view_ray(vec2f(at) + middle), -1.0);
 }
 
+/// Finds out how bright the surfaces around the eye are, in every direction, so
+/// that it makes no difference where the eye looks. w is 0 if there are none.
+@compute @workgroup_size(8, 8)
+fn meter(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.y * view.size.x + id.x;
+    pixel = hash(id.x ^ hash(id.y));
+    sample_number = 0u;
+    let at = (vec2f(id.xy) + 0.5) / vec2f(view.size.xy);
+    let y = 1.0 - 2.0 * at.y;
+    let turn = 2.0 * PI * at.x;
+    let d = vec3f(vec2f(cos(turn), sin(turn)) * sqrt(1.0 - y * y), y).xzy;
+    var path = begin(view.eye.xyz, d, -1.0);
+    // Like light on its way, not something to look at: known light will do, and
+    // lamps do not dazzle.
+    path.bounce = 1;
+    path.direct = false;
+    path.seen = false;
+    while step_on(&path) {}
+    light_sum[i] = vec4f(path.out.light, f32(path.out.distance < FAR));
+}
+
 // --- Lightmap ---------------------------------------------------------------
 
 

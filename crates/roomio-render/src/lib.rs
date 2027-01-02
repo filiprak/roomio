@@ -7,6 +7,7 @@ mod camera;
 mod develop;
 mod gpu;
 mod lamp;
+mod meter;
 mod outline;
 mod outside;
 mod renderer;

@@ -8,18 +8,10 @@ pub(crate) struct Develop {
     settings: wgpu::Buffer,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Exposure {
-    /// Photographic stops.
-    pub stops: f32,
-    /// Adapt to how bright the picture is, like an eye.
-    pub adapt: bool,
-}
-
 impl Develop {
     pub fn new(d: &wgpu::Device) -> Self {
         let shader = d.create_shader_module(wgpu::include_wgsl!("develop.wgsl"));
-        let visibility = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let visibility = wgpu::ShaderStages::FRAGMENT;
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("develop"),
             entries: &[
@@ -99,9 +91,9 @@ impl Develop {
         encoder: &mut wgpu::CommandEncoder,
         bind: &wgpu::BindGroup,
         output: &wgpu::TextureView,
-        e: Exposure,
+        stops: f32,
     ) {
-        let settings = Vec4::new(2f32.powf(e.stops), e.adapt as u32 as f32, 0.0, 0.0);
+        let settings = Vec4::X * stops.exp2();
         queue.write_buffer(&self.settings, 0, bytemuck::bytes_of(&settings));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("develop"),

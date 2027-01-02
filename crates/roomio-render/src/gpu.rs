@@ -21,6 +21,43 @@ impl Frame {
         out.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
         out
     }
+
+    /// The same picture in another size.
+    pub fn scaled(&self, width: u32, height: u32) -> Self {
+        // For each pixel of the new picture: two of the old, and how much of the second.
+        let steps = |new: u32, old: u32| -> Vec<(usize, usize, u32)> {
+            (0..new)
+                .map(|i| {
+                    let at = (i as f32 + 0.5) * old as f32 / new as f32 - 0.5;
+                    let at = at.clamp(0.0, (old - 1) as f32);
+                    let low = at as usize;
+                    (low, (low + 1).min(old as usize - 1), (at.fract() * 256.0) as u32)
+                })
+                .collect()
+        };
+        let (columns, rows) = (steps(width, self.width), steps(height, self.height));
+        let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
+        for (top, bottom, down) in rows {
+            let line = |y: usize| &self.bgra[y * self.width as usize * 4..];
+            let (top, bottom) = (line(top), line(bottom));
+            for &(left, right, along) in &columns {
+                for c in 0..4 {
+                    let mix = |l: &[u8]| {
+                        l[left * 4 + c] as u32 * (256 - along) + l[right * 4 + c] as u32 * along
+                    };
+                    bgra.push(((mix(top) * (256 - down) + mix(bottom) * down) >> 16) as u8);
+                }
+            }
+        }
+        Self { width, height, bgra }
+    }
+
+    /// A picture on the way from this one, at 0, to another of the same size, at 1.
+    pub fn mixed(&self, other: &Self, part: f32) -> Self {
+        let part = (part.clamp(0.0, 1.0) * 256.0) as u32;
+        let mix = |(a, b): (&u8, &u8)| ((*a as u32 * (256 - part) + *b as u32 * part) >> 8) as u8;
+        Self { bgra: self.bgra.iter().zip(&other.bgra).map(mix).collect(), ..*self }
+    }
 }
 
 /// Copies share the same device.
@@ -142,5 +179,30 @@ impl Target {
         }
         self.buffer.unmap();
         Ok(Frame { width: self.width, height: self.height, bgra })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_can_be_scaled_and_mixed() {
+        let plain = |width, height, v| Frame {
+            width,
+            height,
+            bgra: vec![v; (width * height * 4) as usize],
+        };
+        let small = Frame { bgra: [[0; 4], [200; 4]].concat(), ..plain(2, 1, 0) };
+        let large = small.scaled(8, 3);
+        assert_eq!((large.width, large.height, large.bgra.len()), (8, 3, 96));
+        assert_eq!((large.bgra[0], large.bgra[31]), (0, 200));
+        assert!(large.bgra[..32].is_sorted());
+        assert_eq!(small.scaled(2, 1).bgra, small.bgra);
+
+        let (black, white) = (plain(3, 2, 0), plain(3, 2, 255));
+        assert_eq!(black.mixed(&white, 0.0).bgra, black.bgra);
+        assert_eq!(black.mixed(&white, 1.0).bgra, white.bgra);
+        assert_eq!(black.mixed(&white, 0.5).bgra[0], 127);
     }
 }

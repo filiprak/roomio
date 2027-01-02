@@ -1,7 +1,7 @@
 //! The real-time renderer: one shadow map for the sun, a lit pass with
 //! multisampling, then tone mapping into a [`Frame`].
 
-use crate::develop::{Develop, Exposure};
+use crate::develop::Develop;
 use crate::lamp::{gaps, lamps};
 use crate::outline::{self, LineVertex};
 use crate::outside;
@@ -45,7 +45,8 @@ pub struct Options {
     /// Plain backdrop, linear light.
     pub backdrop: [f32; 3],
     pub highlight: Vec<Id>,
-    /// Brightness in photographic stops.
+    /// Brightness in photographic stops. Realistic light indoors needs those from
+    /// [`Tracer::meter`](crate::Tracer::meter) on top.
     pub exposure: f32,
     /// Width in pixels of lines along the edges of everything; 0 for none.
     pub outlines: f32,
@@ -579,9 +580,8 @@ impl Renderer {
                 }
             }
         }
-        let exposure = Exposure { stops: o.exposure, adapt: o.roof && light.is_some() };
         let output = &targets.output.view;
-        self.develop.run(queue, &mut encoder, &targets.develop, output, exposure);
+        self.develop.run(queue, &mut encoder, &targets.develop, output, o.exposure);
         let frame = targets.output.finish(&self.gpu, encoder)?;
         if shadowed.is_some() {
             self.shadowed = shadowed;

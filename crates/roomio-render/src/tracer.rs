@@ -4,8 +4,9 @@
 
 use crate::baker::Baker;
 use crate::bvh;
-use crate::develop::{Develop, Exposure};
+use crate::develop::Develop;
 use crate::lamp::lamps;
+use crate::meter::Meter;
 use crate::outside;
 use crate::renderer::{Daylight, Options, daylight};
 use crate::{Camera, Frame, Gpu, Target, unwrap};
@@ -124,6 +125,7 @@ pub struct Tracer {
     smooth: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
     develop: Develop,
+    meter: Meter,
     view: wgpu::Buffer,
     sampler: wgpu::Sampler,
     spacings: Vec<wgpu::Buffer>,
@@ -302,6 +304,11 @@ impl Tracer {
             smooth: pipeline(&denoise_shader, "smooth_out", &all),
             finish: pipeline(&denoise_shader, "finish", &all),
             develop: Develop::new(d),
+            meter: Meter::new(
+                d,
+                pipeline(&trace_shader, "meter", &[model, sums, Some(&spots_layout)]),
+                &sums_layout,
+            ),
             view,
             sampler,
             baker,
@@ -330,8 +337,14 @@ impl Tracer {
         time: Duration,
     ) -> Result<u32> {
         self.load(scene, o.roof)?;
+        // Brighter or darker, it is the same light.
+        let same = |(c, before): &(Camera, Options)| {
+            c == camera && *before == Options { exposure: before.exposure, ..o.clone() }
+        };
         let subject = (*camera, o.clone());
-        if self.subject.as_ref() != Some(&subject) {
+        if self.subject.as_ref().is_some_and(same) {
+            self.subject = Some(subject);
+        } else {
             self.resize(o.width, o.height)?;
             self.select(o);
             self.subject = Some(subject);
@@ -356,6 +369,20 @@ impl Tracer {
             self.model = Some(model);
         }
         Ok(())
+    }
+
+    /// Photographic stops that suit eyes which got used to the light around a
+    /// point in the last scene, wherever they look. Nothing if it has no roof, as
+    /// daylight is what pictures are made for.
+    pub fn meter(&self, eye: Vec3) -> Result<Option<f32>> {
+        let Some(model) = self.model.as_ref().filter(|m| m.roof) else { return Ok(None) };
+        let (cache, texel) = self.cache();
+        let view = View {
+            eye: eye.extend(1.0),
+            ..plain_view(model, texel, [Meter::SIZE, Meter::SIZE, 0, 0])
+        };
+        self.gpu.queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&view));
+        self.meter.read(&self.gpu, &model.bind, cache).map(Some)
     }
 
     /// Adds samples to every pixel of the view.
@@ -456,9 +483,8 @@ impl Tracer {
             pass.set_bind_group(2, &targets.rounds[0], &[]);
             pass.dispatch_workgroups(x, y, 1);
         }
-        let exposure = Exposure { stops: o.exposure, adapt: o.roof };
         let output = &targets.output.view;
-        self.develop.run(&self.gpu.queue, &mut encoder, &targets.develop, output, exposure);
+        self.develop.run(&self.gpu.queue, &mut encoder, &targets.develop, output, o.exposure);
         targets.output.finish(&self.gpu, encoder)
     }
 
@@ -810,6 +836,8 @@ mod tests {
         let gpu = Gpu::new().unwrap();
         let mut tracer = Tracer::on(gpu.clone());
         tracer.refine(&scene, &camera, &o, 400, Duration::from_secs(10)).unwrap();
+        let o = Options { exposure: tracer.meter(camera.eye).unwrap().unwrap(), ..o };
+        tracer.refine(&scene, &camera, &o, 0, Duration::ZERO).unwrap();
         let followed = thirds(&tracer.picture().unwrap());
         tracer.bake(&scene, true, 24, Duration::from_secs(20)).unwrap();
         let mut renderer = crate::Renderer::on(gpu).unwrap();
@@ -843,6 +871,28 @@ mod tests {
                 assert!((a - b).abs() < 3.0, "{followed:?} {known:?}");
             }
         }
+    }
+
+    /// Eyes get used to a room, not to what they look at, and know how bright it
+    /// is before all its light was followed.
+    #[test]
+    fn the_exposure_depends_on_the_place() {
+        let (scene, camera, _) = apartment(Time::Day);
+        let mut tracer = Tracer::on(Gpu::new().unwrap());
+        assert_eq!(tracer.meter(camera.eye).unwrap(), None);
+        tracer.bake(&scene, true, 2, Duration::MAX).unwrap();
+        let early = tracer.meter(camera.eye).unwrap().unwrap();
+        tracer.bake(&scene, true, 32, Duration::MAX).unwrap();
+        tracer.lightmap().unwrap();
+        let late = tracer.meter(camera.eye).unwrap().unwrap();
+        assert!((early - late).abs() < 0.25, "{early} {late}");
+        // A step to the side is hardly noticed.
+        let near = tracer.meter(camera.eye + Vec3::X * 0.05).unwrap().unwrap();
+        assert!((near - late).abs() < 0.1, "{near} {late}");
+        // The bathroom has one small window, the living room three large ones.
+        let living = tracer.meter(Vec3::new(3.0, 1.6, 2.2)).unwrap().unwrap();
+        let bathroom = tracer.meter(Vec3::new(5.5, 1.6, 6.3)).unwrap().unwrap();
+        assert!(bathroom > living + 0.25, "{bathroom} {living}");
     }
 
     /// Aiming at windows only makes the picture less noisy, not brighter or

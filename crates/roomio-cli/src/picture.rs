@@ -98,7 +98,8 @@ pub fn render(action: Action) -> Result<Output> {
         tracer.bake(&scene, options.roof, samples, Duration::MAX)?;
         let mut renderer = Renderer::on(gpu)?;
         renderer.set_light(tracer.lightmap()?.context("there is no light")?);
-        renderer.render(&scene, &camera, &Options { lit: true, ..options })?
+        let exposure = exposure + tracer.meter(camera.eye)?.unwrap_or(0.0);
+        renderer.render(&scene, &camera, &Options { lit: true, exposure, ..options })?
     } else if realistic {
         let (scene, mut tracer) = (Arc::new(scene), Tracer::on(gpu));
         // Indoors, paths that can end at surfaces whose light is known save more
@@ -107,6 +108,8 @@ pub fn render(action: Action) -> Result<Output> {
             tracer.bake(&scene, options.roof, BAKED, Duration::MAX)?;
             tracer.lightmap()?;
         }
+        let exposure = exposure + tracer.meter(camera.eye)?.unwrap_or(0.0);
+        let options = Options { exposure, ..options };
         tracer.refine(&scene, &camera, &options, samples, Duration::MAX)?;
         tracer.picture()?
     } else {
