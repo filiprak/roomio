@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keeps the build small enough for the disk of the runner.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Format
+            run: cargo fmt --all --check
+          - name: Clippy
+            run: cargo clippy --workspace --all-targets --locked -- -D warnings
+            libraries: true
+          - name: Test
+            run: cargo test --workspace --exclude roomio-render --locked
+            libraries: true
+          - name: Test render
+            run: cargo test -p roomio-render --locked
+            libraries: true
+    steps:
+      - uses: actions/checkout@v4
+      # Takes the version from rust-toolchain.toml.
+      - name: Install Rust
+        run: rustup toolchain install
+      # mesa-vulkan-drivers renders on the processor, as runners have no graphics card.
+      - name: Install libraries
+        if: matrix.libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libvulkan1 mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.libraries
+        with:
+          key: ${{ matrix.name }}
+      - name: ${{ matrix.name }}
+        run: ${{ matrix.run }}
