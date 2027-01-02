@@ -185,6 +185,28 @@ fn share_in_gap(l: Lamp, rooms: vec2f, left: f32) -> f32 {
     return min(dot(parts, vec2f(rooms == vec2f(room))), 1.0);
 }
 
+/// Light of a line on a surface, like that of many small balls.
+fn linelight(l: Lamp, p: vec3f, n: vec3f) -> vec3f {
+    let line = line_from(l, p);
+    // Only the part in front of the surface
+    let rise = dot(n, line.along);
+    let base = dot(n, line.nearest);
+    var low = line.low;
+    var high = line.high;
+    if rise > 1e-5 {
+        low = clamp(-base / rise, low, high);
+    } else if rise < -1e-5 {
+        high = clamp(-base / rise, low, high);
+    } else if base <= 0.0 {
+        high = low;
+    }
+    let a2 = line.away * line.away;
+    let from_low = inverseSqrt(a2 + low * low);
+    let from_high = inverseSqrt(a2 + high * high);
+    let facing = base * (high * from_high - low * from_low) / a2 + rise * (from_low - from_high);
+    return line.strength * (max(facing, 0.0) + 0.12 * line.angle / line.away) / 3.1415927;
+}
+
 /// Light of the lamps in the room, for a quick look without shadows. The `gap`
 /// comes from `find_gap`.
 fn lamplight(p: vec3f, n: vec3f, gap: vec2f) -> vec3f {
@@ -198,6 +220,10 @@ fn lamplight(p: vec3f, n: vec3f, gap: vec2f) -> vec3f {
             share = 0.0;
         }
         if share == 0.0 {
+            continue;
+        }
+        if l.half.w > 0.0 {
+            light += linelight(l, p, n) * share;
             continue;
         }
         let to = l.center.xyz - p;

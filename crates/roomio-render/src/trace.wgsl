@@ -464,10 +464,33 @@ struct LampRay {
 /// How much a lamp matters at a point, if nothing is in the way.
 fn lamp_strength(i: u32, p: vec3f) -> f32 {
     let l = lamps[i];
+    if l.half.w > 0.0 {
+        let line = line_from(l, p);
+        return line.strength.g * line.angle / (line.away * PI);
+    }
     let to = l.center.xyz - p;
     let r2 = l.center.w * l.center.w;
     let d2 = dot(to, to) + 1e-6;
     return r2 * l.light.g * lamp_spread(l, to / sqrt(d2)) / max(d2, r2);
+}
+
+/// Towards a random point of a line. Equal angles are equally likely, so all of
+/// them bring the same light (Kulla and Fajardo 2012).
+fn line_ray(line: LampLine, radius: f32, r: vec2f, share: f32) -> LampRay {
+    let turn = atan(line.low / line.away) + r.x * line.angle;
+    let t = clamp(line.away * tan(turn), line.low, line.high);
+    let straight = line.nearest + line.along * t + vec3f(0.0, 1e-5, 0.0);
+    let far = length(straight);
+    let side = (r.y * 2.0 - 1.0) * radius;
+    let to = straight + cross(straight / far, line.along) * side;
+    let distance = length(to);
+    // What is in the line is not in the way: the ray enters through its side or
+    // its end.
+    let slant = max(length(line.nearest) / far, 1e-4);
+    let past = select(min(line.high, 0.0) - t, t - max(line.low, 0.0), t > 0.0) + radius;
+    let front = min(sqrt(radius * radius - side * side) / slant, past * far / max(abs(t), 1e-4));
+    let light = line.strength * line.angle / (line.away * max(share, 1e-6));
+    return LampRay(to / distance, max(distance - front, 0.0), light);
 }
 
 /// Towards a random point of a lamp.
@@ -487,13 +510,16 @@ fn lamp_ray(p: vec3f) -> LampRay {
     let l = lamps[pick];
     let r = random2();
     let radius = l.center.w;
+    let share = lamp_strength(pick, p) / max(total, 1e-20);
+    if l.half.w > 0.0 {
+        return line_ray(line_from(l, p), radius, r, share);
+    }
     let turn = vec2f(cos(2.0 * PI * r.y), sin(2.0 * PI * r.y)) * radius * sqrt(r.x);
     // From afar a ball looks like a disc. What is in the ball is not in the way.
     let straight = l.center.xyz - p + vec3f(0.0, 1e-4, 0.0);
     let to = straight + basis(normalize(straight)) * vec3f(turn, 0.0);
     let distance = length(to);
     let front = sqrt(max(radius * radius - dot(turn, turn), 0.0));
-    let share = lamp_strength(pick, p) / max(total, 1e-20);
     let size = PI * radius * radius / max(dot(straight, straight), radius * radius);
     let light = l.light.rgb * lamp_spread(l, normalize(straight)) * size / max(share, 1e-6);
     return LampRay(to / distance, max(distance - front, 0.0), light);

@@ -9,7 +9,7 @@ fn outside(d: vec3f, sun: vec3f, level: f32) -> vec3f {
     return textureSampleLevel(outside_map, outside_sampler, uv, level).rgb;
 }
 
-/// A ball that shines. The shade around it, if any, is inside.
+/// A ball that shines, or a line. The shade around it, if any, is inside.
 struct Lamp {
     // w: radius
     center: vec4f,
@@ -18,6 +18,36 @@ struct Lamp {
     // Box around the room it is in; low.w: id of the room, -1 if in none
     low: vec4f,
     high: vec4f,
+    // From the center to an end of a line, and how long that is; 0 for a ball
+    half: vec4f,
+}
+
+/// A line that shines, seen from a point.
+struct LampLine {
+    along: vec3f,
+    // The shortest way to the endless line, and its length, at least the radius
+    nearest: vec3f,
+    away: f32,
+    // Where it starts and ends, from there
+    low: f32,
+    high: f32,
+    // The angle it fills
+    angle: f32,
+    // Its light, for each metre of it
+    strength: vec3f,
+}
+
+fn line_from(l: Lamp, p: vec3f) -> LampLine {
+    let along = l.half.xyz / l.half.w;
+    let to = l.center.xyz - p;
+    let middle = dot(to, along);
+    let nearest = to - along * middle;
+    let away = max(length(nearest), l.center.w);
+    let low = middle - l.half.w;
+    let high = middle + l.half.w;
+    let angle = atan2(away * (high - low), away * away + low * high);
+    let area = l.center.w * (3.1415927 * l.center.w + 4.0 * l.half.w);
+    return LampLine(along, nearest, away, low, high, angle, l.light.rgb * area / (2.0 * l.half.w));
 }
 
 /// How much light a lamp sends in a direction, compared to the average.

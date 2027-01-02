@@ -38,10 +38,12 @@ pub const SHADE: &str = "shade";
 pub const CORD: &str = "cord";
 pub const CANOPY: &str = "canopy";
 
-/// A ball of light.
+/// A ball of light, or a line of it, such as an LED strip.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lamp {
     pub center: Vec3,
+    /// From the center to one end of a line; zero for a ball.
+    pub half: Vec3,
     pub radius: f32,
     /// Linear light that leaves each spot of it.
     pub light: Vec3,
@@ -268,15 +270,19 @@ impl Scene {
 
 /// Makes a lamp of the `lumens` given by the parts of a model that glow, or by
 /// all of it. They glow just as much as its light. A long and thin one, like an
-/// LED strip, becomes a row of smaller lamps.
-fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Id, Vec3, Vec3)]) -> Vec<Lamp> {
+/// LED strip, becomes a line.
+fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Id, Vec3, Vec3)]) -> Option<Lamp> {
     let any = draws.iter().any(|d| d.surface.emissive != [0.0; 3]);
+    // Measured along the sides of the model, however it is turned.
+    let turn = draws.first()?.transform;
+    let axes = [turn.x_axis, turn.y_axis, turn.z_axis].map(|a| a.truncate().normalize_or_zero());
     let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
     let mut color = Vec3::ZERO;
     let mut shaded = false;
     for d in draws.iter_mut().filter(|d| !any || d.surface.emissive != [0.0; 3]) {
         for p in &d.mesh.positions {
             let p = d.transform.transform_point3((*p).into());
+            let p = Vec3::from(axes.map(|a| a.dot(p)));
             (low, high) = (low.min(p), high.max(p));
         }
         color = color.max(d.surface.emissive.into());
@@ -286,25 +292,32 @@ fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Id, Vec3, Vec3)]) -> Vec<Lamp
     let size = high - low;
     if lumens <= 0.0 || !size.is_finite() {
         draws.iter_mut().for_each(|d| d.surface.emissive = [0.0; 3]);
-        return Vec::new();
+        return None;
     }
     let color = if any { color / color.max_element() } else { Vec3::new(1.0, 0.89, 0.76) };
     // A ball around the shade shines instead of a bulb in it: light that has to
     // find its way out of a shade would be noisy.
-    let (along, across) = if size.x > size.z { (Vec3::X, size.z) } else { (Vec3::Z, size.x) };
-    let long = size.dot(along);
-    let thin = !shaded && long > 4.0 * across.max(size.y);
-    let count = if thin { (long / 0.15).round().clamp(1.0, 16.0) } else { 1.0 };
-    let piece = size - along * long * (1.0 - 1.0 / count);
-    let radius = (piece.length() / 2.0).clamp(0.02, 1.0);
-    let light = color * lumens as f32 / count / 100.0 / (PI * radius * radius);
+    let long = size.max_element();
+    let along = size.to_array().iter().position(|s| *s == long)?;
+    let mut across = size;
+    across[along] = 0.0;
+    let thin = !shaded && long > 4.0 * across.max_element();
+    let (half, radius) = if thin {
+        (axes[along] * long / 2.0, (across.length() / 2.0).clamp(0.004, 1.0))
+    } else {
+        (Vec3::ZERO, (size.length() / 2.0).clamp(0.02, 1.0))
+    };
+    // What one sees of it from the side.
+    let area = PI * radius * radius + 4.0 * radius * half.length();
+    let light = color * lumens as f32 / 100.0 / area;
     for d in draws.iter_mut().filter(|d| d.lamp) {
         // Most light leaves through the openings, so the shade is not as bright.
         // Cloth lets warm colours through best.
         let cloth = Vec3::new(0.035, 0.022, 0.011);
         d.surface.emissive = (light * if shaded { cloth } else { Vec3::ONE }).into();
     }
-    let center = (low + high) / 2.0;
+    let middle = (low + high) / 2.0;
+    let center = axes[0] * middle.x + axes[1] * middle.y + axes[2] * middle.z;
     let opening = if shaded { size.y / size.y.hypot(size.x.max(size.z)) } else { 1.0 };
     let inside =
         |(_, low, high): &&(Id, Vec3, Vec3)| center.cmpge(*low).all() && center.cmple(*high).all();
@@ -313,10 +326,7 @@ fn lamp(draws: &mut [Draw], lumens: f64, rooms: &[(Id, Vec3, Vec3)]) -> Vec<Lamp
         Some(&(id, low, high)) => (Some(id), (low, high)),
         None => (None, all),
     };
-    let place = |i: u32| center + along * long * ((i as f32 + 0.5) / count - 0.5);
-    (0..count as u32)
-        .map(|i| Lamp { center: place(i), radius, light, opening, room, bounds })
-        .collect()
+    Some(Lamp { center, half, radius, light, opening, room, bounds })
 }
 
 fn gap(floor: &Floor, layout: &Layout, o: &Opening, base: Vec3) -> Option<Gap> {
@@ -439,19 +449,23 @@ mod tests {
 
     #[test]
     fn long_lamps_shine_along_their_length() {
-        let mut project = Project::new("x");
-        let strip = serde_json::json!([
-            {"op": "set_sun", "altitude": -10.0},
-            {"op": "add_item", "model": "led-strip", "at": [0, 0], "rotation": 90},
-        ]);
-        let commands: Vec<Command> = serde_json::from_value(strip).unwrap();
-        project.apply(&commands).unwrap();
-        let lamps = Scene::build(&project, None, &mut Library::default(), &|_| None).lamps;
-        assert_eq!(lamps.len(), 4);
-        assert!(lamps.iter().all(|l| l.radius < 0.1 && l.center.x.abs() < 1e-3));
-        assert!((lamps[3].center.z - lamps[0].center.z - 0.45).abs() < 1e-3);
-        let lumens: f32 = lamps.iter().map(|l| l.light.z * PI * l.radius * l.radius * 100.0).sum();
-        assert!((lumens - 150.0).abs() < 1.0, "{lumens}");
+        for turn in [0.0f32, 30.0, 90.0] {
+            let mut project = Project::new("x");
+            let strip = serde_json::json!([
+                {"op": "set_sun", "altitude": -10.0},
+                {"op": "add_item", "model": "led-strip", "at": [0, 0], "rotation": turn},
+            ]);
+            let commands: Vec<Command> = serde_json::from_value(strip).unwrap();
+            project.apply(&commands).unwrap();
+            let lamps = Scene::build(&project, None, &mut Library::default(), &|_| None).lamps;
+            let [l] = lamps[..] else { panic!("{lamps:?}") };
+            let (sin, cos) = turn.to_radians().sin_cos();
+            assert!((l.half.dot(Vec3::new(cos, 0.0, sin)).abs() - 0.3).abs() < 1e-3, "{l:?}");
+            assert!(l.radius < 0.02 && l.center.x.abs() < 1e-3);
+            let area = PI * l.radius * l.radius + 4.0 * l.radius * l.half.length();
+            let lumens = l.light.z * area * 100.0;
+            assert!((lumens - 150.0).abs() < 1.0, "{lumens}");
+        }
     }
 
     #[test]
