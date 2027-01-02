@@ -2,15 +2,16 @@
 // until it ends at the sun or sky, or where the light is known already. Each run
 // adds a sample to every pixel.
 
+/// Up to eight boxes and what is in them; see `bvh.rs`.
 struct Node {
-    min: vec3f,
-    index: u32,
-    max: vec3f,
-    count: u32,
-    min2: vec3f,
-    index2: u32,
-    max2: vec3f,
-    count2: u32,
+    // Where the grid of the boxes starts. w: its steps, and which children are nodes
+    grid: vec4u,
+    // First child that is a node, first triangle, and a byte for each child
+    first: vec4u,
+    // The sides of the boxes, a byte for each child
+    min_xy: vec4u,
+    min_z_max_x: vec4u,
+    max_yz: vec4u,
 }
 
 /// A corner and the two edges from it; a.w is the material, b.w its kind.
@@ -197,24 +198,87 @@ struct Hit {
     bary: vec2f,
 }
 
-/// Nodes that a ray still has to visit. Not in the functions, as it would be
-/// cleared for each ray there.
-var<private> stack: array<u32, 48>;
+/// Groups of nodes that a ray still has to visit. Not in the functions, as it
+/// would be cleared for each ray there. As long as `STACK` in `bvh.rs`.
+var<private> stack: array<vec2u, 24>;
 
 fn inverse_of(d: vec3f) -> vec3f {
     let tiny = vec3f(1e-9);
     return 1.0 / select(d, select(-tiny, tiny, d >= vec3f(0.0)), abs(d) < tiny);
 }
 
-/// Distance to a box, or FAR if the ray misses it.
-fn reach(min_: vec3f, max_: vec3f, o: vec3f, inv: vec3f, limit: f32) -> f32 {
-    let a = (min_ - o) * inv;
-    let b = (max_ - o) * inv;
-    let near = min(a, b);
-    let far = max(a, b);
-    let enter = max(max(near.x, near.y), max(near.z, 0.0));
-    let leave = min(min(far.x, far.y), min(far.z, limit));
-    return select(FAR, enter, enter <= leave * 1.000001);
+/// A ray on its way through the tree.
+struct Walk {
+    o: vec3f,
+    inv: vec3f,
+    // Which way the ray goes along each axis
+    down: vec3<bool>,
+    // Turns places of children into how soon they are visited, 7 for the first
+    turn: u32,
+}
+
+/// A group of nodes is a vec2u. x is the first child of a node that is a node
+/// itself. y has a bit from 24 on for each that the ray still has to visit, the
+/// most urgent on top, and in its lowest 8 bits which children are nodes.
+const ROOT = vec2u(0u, 0x80000000u);
+const WAITING = 0xff000000u;
+
+fn walk(o: vec3f, d: vec3f) -> Walk {
+    let inv = inverse_of(d);
+    let down = inv < vec3f(0.0);
+    return Walk(o, inv, down, 7u - dot(vec3u(down), vec3u(1u, 2u, 4u)));
+}
+
+/// What the ray hits in a node.
+struct Found {
+    nodes: vec2u,
+    // The first triangle, and a bit for each one to look at from there on
+    triangles: vec2u,
+}
+
+/// Bits for those of four children that the ray hits.
+fn hits4(w: Walk, near: vec3u, far: vec3u, meta4: u32, o: vec3f, step: vec3f, limit: f32) -> u32 {
+    let ax = vec4f(unpack4xU8(near.x)) * step.x + o.x;
+    let ay = vec4f(unpack4xU8(near.y)) * step.y + o.y;
+    let az = vec4f(unpack4xU8(near.z)) * step.z + o.z;
+    let bx = vec4f(unpack4xU8(far.x)) * step.x + o.x;
+    let by = vec4f(unpack4xU8(far.y)) * step.y + o.y;
+    let bz = vec4f(unpack4xU8(far.z)) * step.z + o.z;
+    let enter = max(max(ax, ay), max(az, vec4f(0.0)));
+    let leave = min(min(bx, by), min(bz, vec4f(limit)));
+    // Only nodes have bits 3 and 4 both set.
+    let is_node = ((meta4 & (meta4 << 1u)) & 0x10101010u) >> 4u;
+    let places = unpack4xU8((meta4 ^ ((w.turn * 0x01010101u) & (is_node * 0xffu))) & 0x1f1f1f1fu);
+    let bits = unpack4xU8((meta4 >> 5u) & 0x07070707u) << places;
+    let hit = select(vec4u(0u), bits, enter <= leave * 1.000001);
+    return hit.x | hit.y | hit.z | hit.w;
+}
+
+/// Looks at the children of the most urgent node of a group. The others wait.
+fn visit(w: Walk, group: vec2u, top: ptr<function, i32>, limit: f32) -> Found {
+    let bit = firstLeadingBit(group.y);
+    let rest = group.y & ~(1u << bit);
+    if (rest & WAITING) != 0u {
+        stack[*top] = vec2u(group.x, rest);
+        (*top)++;
+    }
+    let place = (bit - 24u) ^ w.turn;
+    let at = group.x + countOneBits(group.y & 0xffu & ((1u << place) - 1u));
+    let n = nodes[at];
+    let steps = (vec3u(n.grid.w) << vec3u(23u, 15u, 7u)) & vec3u(0x7f800000u);
+    // The ray in steps of the grid
+    let step = bitcast<vec3f>(steps) * w.inv;
+    let o = (bitcast<vec3f>(n.grid.xyz) - w.o) * w.inv;
+    let min_a = vec3u(n.min_xy.x, n.min_xy.z, n.min_z_max_x.x);
+    let min_b = vec3u(n.min_xy.y, n.min_xy.w, n.min_z_max_x.y);
+    let max_a = vec3u(n.min_z_max_x.z, n.max_yz.x, n.max_yz.z);
+    let max_b = vec3u(n.min_z_max_x.w, n.max_yz.y, n.max_yz.w);
+    let hits = hits4(w, select(min_a, max_a, w.down), select(max_a, min_a, w.down), n.first.z, o, step, limit)
+        | hits4(w, select(min_b, max_b, w.down), select(max_b, min_b, w.down), n.first.w, o, step, limit);
+    return Found(
+        vec2u(n.first.x, (hits & WAITING) | (n.grid.w >> 24u)),
+        vec2u(n.first.y, hits & ~WAITING),
+    );
 }
 
 /// Distance to a triangle, and where on it. Negative if it is missed; z > 0 if
@@ -236,56 +300,6 @@ fn meet(i: u32, o: vec3f, d: vec3f) -> vec4f {
     return vec4f(dot(t.c.xyz, q) / det, u, det, v);
 }
 
-/// The nearest surface. `cull` ignores those seen from behind, like the other
-/// renderer does, so that one can look into the model from outside.
-fn nearest(o: vec3f, d: vec3f, cull: bool) -> Hit {
-    var hit = Hit(FAR, 0u, vec2f(0.0));
-    let inv = inverse_of(d);
-    var top = 0;
-    var at = 0u;
-    loop {
-        let n = nodes[at];
-        var a = reach(n.min, n.max, o, inv, hit.t);
-        var b = reach(n.min2, n.max2, o, inv, hit.t);
-        if a < FAR && n.count > 0u {
-            for (var i = n.index; i < n.index + n.count; i++) {
-                let m = meet(i, o, d);
-                if m.x > 0.0 && m.x < hit.t && (!cull || m.z > 0.0) && present(i, m.yw) {
-                    hit = Hit(m.x, i, m.yw);
-                }
-            }
-            a = FAR;
-        }
-        if b < hit.t && n.count2 > 0u {
-            for (var i = n.index2; i < n.index2 + n.count2; i++) {
-                let m = meet(i, o, d);
-                if m.x > 0.0 && m.x < hit.t && (!cull || m.z > 0.0) && present(i, m.yw) {
-                    hit = Hit(m.x, i, m.yw);
-                }
-            }
-        }
-        if n.count2 > 0u {
-            b = FAR;
-        }
-        if a < FAR && b < FAR {
-            stack[top] = select(n.index2, n.index, b < a);
-            top++;
-            at = select(n.index, n.index2, b < a);
-        } else if a < FAR {
-            at = n.index;
-        } else if b < FAR {
-            at = n.index2;
-        } else {
-            if top == 0 {
-                break;
-            }
-            top--;
-            at = stack[top];
-        }
-    }
-    return hit;
-}
-
 /// Whether there is something at a point of a triangle, and not a hole.
 fn present(i: u32, bary: vec2f) -> bool {
     if bitcast<u32>(triangles[i].b.w) != CUTOUT {
@@ -295,72 +309,118 @@ fn present(i: u32, bary: vec2f) -> bool {
     return picture(m, texture_at(i, bary)).a >= 0.4;
 }
 
-/// How much light gets through the leaf of a tree.
-fn through(first: u32, count: u32, o: vec3f, d: vec3f, limit: f32) -> f32 {
-    var light = 1.0;
-    for (var i = first; i < first + count; i++) {
-        let m = meet(i, o, d);
-        if m.x <= 0.0 || m.x >= limit {
-            continue;
+/// How much light gets through a triangle where a ray meets it, 0 to 1.
+fn through(i: u32, d: vec3f, m: vec4f) -> f32 {
+    if bitcast<u32>(triangles[i].b.w) == CLEAR {
+        // A pane has two sides, but counts once.
+        if m.z <= 0.0 {
+            return 1.0;
         }
-        let kind = bitcast<u32>(triangles[i].b.w);
-        if kind == CLEAR {
-            // A pane has two sides, but counts once.
-            if m.z > 0.0 {
-                let cos_theta = abs(dot(d, normalize(cross(triangles[i].b.xyz, triangles[i].c.xyz))));
-                let mat = materials[bitcast<u32>(triangles[i].a.w)];
-                light *= (1.0 - mat.color.a) * (1.0 - fresnel(cos_theta, vec3f(0.04)).x);
-            }
-        } else if present(i, m.yw) {
-            return 0.0;
-        }
+        let cos_theta = abs(dot(d, normalize(cross(triangles[i].b.xyz, triangles[i].c.xyz))));
+        let mat = materials[bitcast<u32>(triangles[i].a.w)];
+        return (1.0 - mat.color.a) * (1.0 - fresnel(cos_theta, vec3f(0.04)).x);
     }
-    return light;
+    return select(1.0, 0.0, present(i, m.yw));
 }
 
-/// How much light arrives from outside in a direction, 0 to 1.
-fn open_sky(o: vec3f, d: vec3f) -> f32 {
-    return open_way(o, d, FAR);
+/// Light that arrives if nothing is in the way.
+struct Hope {
+    o: vec3f,
+    // How far away it comes from
+    distance: f32,
+    d: vec3f,
+    // More than this is cut off, see `tame`
+    most: f32,
+    light: vec3f,
 }
 
-/// How much light gets through up to a distance, 0 to 1.
-fn open_way(o: vec3f, d: vec3f, limit: f32) -> f32 {
-    let inv = inverse_of(d);
-    var light = 1.0;
+/// Light that `trace` still has to find the way for: at most from the sun, a
+/// window and a lamp.
+var<private> hopes: array<Hope, 3>;
+var<private> hoped: u32;
+
+fn hope(o: vec3f, d: vec3f, distance: f32, light: vec3f, most: f32) {
+    hopes[hoped] = Hope(o, distance, d, most, light);
+    hoped++;
+}
+
+/// What `trace` found: the nearest surface, and the light that arrived.
+struct Traced {
+    hit: Hit,
+    light: vec3f,
+}
+
+/// Follows all rays that are due: to the light that was hoped for, and if
+/// `go_on` is set, one to the nearest surface. They share a loop, in which each
+/// pixel starts its next ray as soon as it is done with one. Pixels work in
+/// groups, and would wait for the slowest at the end of each ray otherwise.
+///
+/// `cull` ignores surfaces seen from behind, like the other renderer does, so
+/// that one can look into the model from outside.
+fn trace(from_: vec3f, toward: vec3f, cull: bool, go_on: bool) -> Traced {
+    var result = Traced(Hit(FAR, 0u, vec2f(0.0)), vec3f(0.0));
+    var w: Walk;
+    var d: vec3f;
+    var limit: f32;
+    // How much of the light gets through so far
+    var open = 0.0;
+    var for_light = false;
+    var last = !go_on;
     var top = 0;
-    var at = 0u;
+    var group = vec2u(0u);
+    var left = vec2u(0u);
     loop {
-        let n = nodes[at];
-        let near_a = reach(n.min, n.max, o, inv, limit);
-        let near_b = reach(n.min2, n.max2, o, inv, limit);
-        let a = near_a < FAR;
-        let b = near_b < FAR;
-        if a && n.count > 0u {
-            light *= through(n.index, n.count, o, d, limit);
-        }
-        if b && n.count2 > 0u {
-            light *= through(n.index2, n.count2, o, d, limit);
-        }
-        if light <= 0.0 {
-            return 0.0;
-        }
-        let go_a = a && n.count == 0u;
-        let go_b = b && n.count2 == 0u;
-        if go_a && go_b {
-            stack[top] = select(n.index2, n.index, near_b < near_a);
-            top++;
-            at = select(n.index, n.index2, near_b < near_a);
-        } else if go_a || go_b {
-            at = select(n.index2, n.index, go_a);
-        } else {
-            if top == 0 {
-                break;
+        if left.y == 0u {
+            if (group.y & WAITING) == 0u {
+                if top > 0 {
+                    top--;
+                    group = stack[top];
+                } else {
+                    if for_light && open > 0.0 {
+                        result.light += cut(hopes[hoped].light * open, hopes[hoped].most);
+                    }
+                    for_light = hoped > 0u;
+                    if for_light {
+                        hoped--;
+                        d = hopes[hoped].d;
+                        w = walk(hopes[hoped].o, d);
+                        limit = hopes[hoped].distance;
+                        open = 1.0;
+                    } else if !last {
+                        last = true;
+                        d = toward;
+                        w = walk(from_, d);
+                        limit = FAR;
+                    } else {
+                        break;
+                    }
+                    group = ROOT;
+                }
             }
-            top--;
-            at = stack[top];
+            let found = visit(w, group, &top, limit);
+            group = found.nodes;
+            left = found.triangles;
+        }
+        while left.y != 0u {
+            let i = left.x + firstTrailingBit(left.y);
+            left.y &= left.y - 1u;
+            let m = meet(i, w.o, d);
+            if m.x > 0.0 && m.x < limit {
+                if for_light {
+                    open *= through(i, d, m);
+                    if open <= 0.0 {
+                        top = 0;
+                        group.y = 0u;
+                        left.y = 0u;
+                    }
+                } else if (!cull || m.z > 0.0) && present(i, m.yw) {
+                    result.hit = Hit(m.x, i, m.yw);
+                    limit = m.x;
+                }
+            }
         }
     }
-    return light;
+    return result;
 }
 
 // --- Daylight ---------------------------------------------------------------
@@ -373,23 +433,25 @@ fn surroundings(d: vec3f) -> vec3f {
     return mix(vec3f(brightness(c)), c, 0.25);
 }
 
-/// What the eye sees behind everything, including the shadow on the ground.
-fn background(o: vec3f, d: vec3f) -> vec3f {
+/// What the eye sees behind everything, except for the sunlight on the ground,
+/// which is only hoped for.
+fn background(o: vec3f, d: vec3f, weight: vec3f) -> vec3f {
     let show_sky = view.backdrop.w > 0.5;
     var color = view.backdrop.rgb;
     if show_sky {
         color = outside(d, view.sun.xyz, 0.0) * view.photo.x * view.sun_color.w;
     }
+    color *= weight;
     if d.y >= -0.001 {
         return color;
     }
     let t = (o.y + 0.02) / -d.y;
-    var lit = 1.0;
-    if t > 0.0 {
-        lit = open_sky(o + d * t + vec3f(0.0, SKIN, 0.0), sun_ray());
+    if t <= 0.0 {
+        return color;
     }
-    let strength = select(0.22, 0.5 * min(view.sun_color.r, 1.0), show_sky);
-    return color * (1.0 - strength * (1.0 - lit) * exp(-max(t, 0.0) * 0.012));
+    let strength = select(0.22, 0.5 * min(view.sun_color.r, 1.0), show_sky) * exp(-t * 0.012);
+    hope(o + d * t + vec3f(0.0, SKIN, 0.0), sun_ray(), FAR, color * strength, FAR);
+    return color * (1.0 - strength);
 }
 
 struct LampRay {
@@ -458,7 +520,8 @@ fn map_sun(@builtin(global_invocation_id) id: vec3u) {
     var travelled = 0.0;
     var light = 1.0;
     for (var i = 0; i < MAX_STEPS; i++) {
-        let hit = nearest(o + d * travelled, d, false);
+        let from_ = o + d * travelled;
+        let hit = trace(from_, d, false, true).hit;
         if hit.t >= FAR {
             travelled = FAR;
             break;
@@ -468,7 +531,7 @@ fn map_sun(@builtin(global_invocation_id) id: vec3u) {
         if bitcast<u32>(t.b.w) != CLEAR {
             break;
         }
-        light *= through(hit.triangle, 1u, o, d, FAR);
+        light *= through(hit.triangle, d, meet(hit.triangle, from_, d));
         travelled += SKIN;
     }
     sun_map[at.y * view.size.x + at.x] = vec2f(travelled, light);
@@ -650,8 +713,15 @@ struct Sample {
 
 /// Rare very bright samples would show as dots for a long time.
 fn tame(c: vec3f, bounce: i32) -> vec3f {
-    let limit = select(4.0, 40.0, bounce == 0);
-    return c * min(1.0, limit / max(brightness(c), 1e-6));
+    return cut(c, most_light(bounce));
+}
+
+fn most_light(bounce: i32) -> f32 {
+    return select(4.0, 40.0, bounce == 0);
+}
+
+fn cut(c: vec3f, most: f32) -> vec3f {
+    return c * min(1.0, most / max(brightness(c), 1e-6));
 }
 
 /// A way of light that is being followed, one step at a time.
@@ -683,15 +753,32 @@ fn begin(eye: vec3f, ray: vec3f, likely: f32) -> Path {
     return Path(out, eye, ray, vec3f(1.0), bounce, 0, direct, direct, eye, likely, 0.0);
 }
 
-/// Goes on to the next surface. Returns whether the path goes on from there.
-fn step_on(path: ptr<function, Path>) -> bool {
+/// Follows a path to its end.
+fn follow(path: ptr<function, Path>) {
+    // Paths into a surface are over before they start, but may hope for light.
+    var go_on = path.steps < MAX_STEPS;
+    loop {
+        let traced = trace(path.o, path.d, path.direct, go_on);
+        path.out.light += traced.light;
+        if !go_on {
+            break;
+        }
+        go_on = step_on(path, traced.hit);
+        if !go_on && hoped == 0u {
+            break;
+        }
+    }
+}
+
+/// Bounces off the next surface, and hopes for light there. Returns whether the
+/// path goes on.
+fn step_on(path: ptr<function, Path>, hit: Hit) -> bool {
     // The same decision has the same number in all samples.
     decision = u32(path.steps) * 8u + 1u;
     path.steps++;
-    let hit = nearest(path.o, path.d, path.direct);
     if hit.t >= FAR {
         if path.direct {
-            path.out.light += path.weight * background(path.o, path.d);
+            path.out.light += background(path.o, path.d, path.weight);
         } else {
             var share = 1.0;
             if path.chance > 0.0 && view.counts.x > 0u {
@@ -778,13 +865,11 @@ fn step_on(path: ptr<function, Path>) -> bool {
         if dot(side, l) > 0.0 && brightness(part) > 1e-6 {
             // Indoors most of these rays only find a ceiling, so look it up
             // where nobody sees the edges of the shadows.
-            var sun = 0.0;
             if path.bounce == 0 || bitcast<u32>(t.b.w) == CLEAR {
-                sun = open_sky(start, l);
+                hope(start, l, FAR, part, most_light(path.bounce));
             } else {
-                sun = mapped_sun(start, side);
+                path.out.light += tame(part * mapped_sun(start, side), path.bounce);
             }
-            path.out.light += tame(part * sun, path.bounce);
         }
     }
     // Paths end where the light is known already, as in SHaRC (Nvidia 2024), if
@@ -809,7 +894,7 @@ fn step_on(path: ptr<function, Path>) -> bool {
         let part = path.weight * reflected(s, v, l);
         if dot(side, l) > 0.0 && likely > 0.0 && brightness(part) > 1e-6 {
             let share = balance(likely, scatter_chance(s, v, l)) / likely;
-            path.out.light += tame(part * surroundings(l) * open_sky(start, l) * share, path.bounce);
+            hope(start, l, FAR, part * surroundings(l) * share, most_light(path.bounce));
         }
     }
 
@@ -817,7 +902,7 @@ fn step_on(path: ptr<function, Path>) -> bool {
         let lamp = lamp_ray(start);
         let part = path.weight * reflected(s, v, lamp.d) * lamp.light;
         if dot(side, lamp.d) > 0.0 && brightness(part) > 1e-6 {
-            path.out.light += tame(part * open_way(start, lamp.d, lamp.distance), path.bounce);
+            hope(start, lamp.d, lamp.distance, part, most_light(path.bounce));
         }
     }
 
@@ -859,7 +944,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     var path = look(at);
     // One sample at a time: pixels work in groups that wait for each other, and
     // wait least if all are at the same step of their paths.
-    while step_on(&path) {}
+    follow(&path);
     let s = path.out;
     // One broken sample must not blacken the pixel for good.
     let ok = all(s.light >= vec3f(0.0)) && all(s.light < vec3f(1e6));
@@ -902,7 +987,7 @@ fn meter(@builtin(global_invocation_id) id: vec3u) {
     path.bounce = 1;
     path.direct = false;
     path.seen = false;
-    while step_on(&path) {}
+    follow(&path);
     light_sum[i] = vec4f(path.out.light, f32(path.out.distance < FAR));
 }
 
@@ -952,8 +1037,7 @@ fn bake(@builtin(global_invocation_id) id: vec3u) {
     var sum = vec4f(0.0);
     sample_number = view.size.w;
     var path = look_around(place);
-    // Paths into the surface are over before they start.
-    while path.steps < MAX_STEPS && step_on(&path) {}
+    follow(&path);
     let light = path.out.light;
     if all(light >= vec3f(0.0)) && all(light < vec3f(1e6)) {
         let bright = brightness(light);
@@ -970,10 +1054,9 @@ fn bake(@builtin(global_invocation_id) id: vec3u) {
     }
 }
 
-/// Starts a path from a place on a surface, with the light that it gets
-/// straight from windows and lamps.
+/// Starts a path from a place on a surface, with the light that it
+/// hopes to get straight from a window and a lamp.
 fn look_around(at: Place) -> Path {
-    var light = vec3f(0.0);
     // Numbers that `step_on` does not get to.
     decision = 1000u;
     if view.counts.x > 0u {
@@ -981,21 +1064,21 @@ fn look_around(at: Place) -> Path {
         let likely = window_chance(at.start, l);
         let even = dot(at.n, l) / PI;
         if even > 0.0 && likely > 0.0 && dot(at.side, l) > 0.0 {
-            light += surroundings(l) * open_sky(at.start, l) * even * balance(likely, even) / likely;
+            let light = surroundings(l) * even * balance(likely, even) / likely;
+            hope(at.start, l, FAR, light, FAR);
         }
     }
     if view.counts.y > 0u {
         let lamp = lamp_ray(at.start);
         let even = dot(at.n, lamp.d) / PI;
         if even > 0.0 && lamp.light.g > 0.0 && dot(at.side, lamp.d) > 0.0 {
-            light += lamp.light * even * open_way(at.start, lamp.d, lamp.distance);
+            hope(at.start, lamp.d, lamp.distance, lamp.light * even, FAR);
         }
     }
     let r = random2();
     let turn = vec2f(cos(2.0 * PI * r.y), sin(2.0 * PI * r.y));
     let l = basis(at.n) * vec3f(turn * sqrt(r.x), sqrt(1.0 - r.x));
     var path = begin(at.start, l, max(dot(at.n, l), 1e-4) / PI);
-    path.out.light = light;
     if dot(at.side, l) <= 0.0 {
         path.steps = MAX_STEPS;
     }

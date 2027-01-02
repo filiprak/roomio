@@ -51,6 +51,9 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
   surfaces for the renderer (a lightmap, without direct sun), `refine` perfects a still view.
   Anything visible has to be added to both. The tracer uses its own ray tree in compute
   shaders, as many computers (and wgpu) have no dependable ray tracing hardware support.
+  The tree has eight children a node, with boxes in a byte a side (`bvh.rs`). Rays to lights are
+  not traced where they are needed: `hope` notes them, and `trace` follows all rays of a step in
+  one loop, so that pixels wait less for each other.
   Sunlight that bounces on is looked up in a map (`map_sun`), made once for each scene.
   After 8 samples of `bake`, paths end at surfaces whose light is known (`known_light`), so
   bake before `refine`: it is several times faster. Keep what runs per step of a path small
