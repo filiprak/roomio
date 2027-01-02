@@ -482,6 +482,10 @@ mod tests {
         assert_eq!(eyes.stops(false), 0.0);
     }
 
+    /// Only ends tests that hang. Without a graphics card, as in CI, the processor
+    /// follows the light, which takes minutes.
+    const PATIENCE: Duration = Duration::from_secs(15 * 60);
+
     /// Pictures that arrive until one has exact light, which is `width` wide, and
     /// nothing new came for a moment. With the time of each.
     fn watch(
@@ -494,7 +498,7 @@ mod tests {
         while all.last().is_none_or(|(_, f)| f.width != width)
             || last.elapsed() < Duration::from_millis(500)
         {
-            assert!(start.elapsed() < Duration::from_secs(60), "no exact light");
+            assert!(start.elapsed() < PATIENCE, "no exact light");
             match pictures.try_recv() {
                 Ok(Ok(Picture::View { frame, .. })) => {
                     last = Instant::now();
