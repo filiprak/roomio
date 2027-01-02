@@ -35,11 +35,14 @@ Native Linux-first interior design app: draw an apartment plan in 2D, see it in
 - Furniture with a left and a right version is one model; `Item::flipped` swaps its sides. Scenes
   get a mirrored mesh (`Library::flipped_model`), never a negative scale, which shows the inside.
 - Lamps are furniture: an `Item` whose model or own `light` (lumens) is set. They shine when the
-  sun is low. Light comes from the glowing parts of the model; a part named `shade` is a lampshade.
+  sun is low, or as `Lighting::lamps` says. Light comes from the glowing parts of the model; a part named `shade` is a lampshade.
   Long, thin ones (LED strips) become a row of small lamps.
   Models that `hang` are placed from the ceiling down; their part named `cord` gets longer.
 - Rooms are derived from walls, never drawn or stored as geometry.
 - Colours, spacing and type come from `roomio-ui` tokens, never literals in the app.
+- `Project::lighting` balances lamps, sun and sky (in `Scene`, needs new light) and says how pictures
+  are developed (`Options::developed`, only under a roof, keeps the light). `Look` has the presets.
+  Daylight is far stronger than lamps, so what counts is their ratio; the meter evens out the rest.
 - Furniture is added while the program runs, never by rebuilding it. Only a few basic models are
   built in and committed (`catalog.rs`, `make_assets`); all others go to the person's library
   (`roomio_store::Shelf`, `~/.local/share/roomio/models`, `roomio library add`) and never into

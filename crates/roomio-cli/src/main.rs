@@ -319,6 +319,49 @@ fn run(action: Action) -> Result<Output> {
             let altitude = altitude.or(time.map(|t| t.altitude()));
             edit(&file, |_| Ok(Command::SetSun { azimuth, altitude }))
         }
+        Action::Lighting {
+            file,
+            look,
+            lamps,
+            lamplight,
+            sunlight,
+            skylight,
+            view,
+            exposure,
+            contrast,
+            highlights,
+            warmth,
+            saturation,
+        } => {
+            let part = |percent: Option<f64>| percent.map(|p| p / 100.0);
+            let command = Command::SetLighting {
+                look: look.map(|l| match l {
+                    args::Look::Natural => roomio_core::Look::Natural,
+                    args::Look::Studio => roomio_core::Look::Studio,
+                }),
+                lamps: lamps.map(|l| match l {
+                    args::Lamps::Auto => roomio_core::Lamps::Auto,
+                    args::Lamps::On => roomio_core::Lamps::On,
+                    args::Lamps::Off => roomio_core::Lamps::Off,
+                }),
+                lamplight: part(lamplight),
+                sunlight: part(sunlight),
+                skylight: part(skylight),
+                view: part(view),
+                exposure,
+                contrast: part(contrast),
+                highlights: part(highlights),
+                warmth: part(warmth),
+                saturation: part(saturation),
+            };
+            let nothing: Command = serde_json::from_value(json!({"op": "set_lighting"}))?;
+            if command != nothing {
+                return edit(&file, |_| Ok(command));
+            }
+            let store = Store::open(&file)?;
+            let lighting = &store.project().lighting;
+            say(text::lighting(lighting), serde_json::to_value(lighting)?)
+        }
         Action::Surroundings { file, surroundings } => {
             use roomio_core::Surroundings;
             let surroundings = match surroundings {

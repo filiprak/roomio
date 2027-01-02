@@ -9,8 +9,8 @@ use crate::{Camera, Frame, Gpu, Lightmap, Target};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
-use roomio_core::Id;
 use roomio_core::solid::{Mesh, Role};
+use roomio_core::{Id, Lighting};
 use roomio_io::{Draw, Kind, Picture, Scene};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -48,6 +48,7 @@ pub struct Options {
     /// Brightness in photographic stops. Realistic light indoors needs those from
     /// [`Tracer::meter`](crate::Tracer::meter) on top.
     pub exposure: f32,
+    pub look: Look,
     /// Width in pixels of lines along the edges of everything; 0 for none.
     pub outlines: f32,
     /// Use the light given to [`Renderer::set_light`], if there is any.
@@ -64,9 +65,43 @@ impl Default for Options {
             backdrop: [0.90, 0.92, 0.92],
             highlight: Vec::new(),
             exposure: 0.0,
+            look: Look::default(),
             outlines: 0.0,
             lit: false,
         }
+    }
+}
+
+/// How light becomes a picture, besides its brightness. See
+/// [`roomio_core::Lighting`] for what the numbers mean.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    pub contrast: f32,
+    pub highlights: f32,
+    pub warmth: f32,
+    pub saturation: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { contrast: 0.0, highlights: 0.0, warmth: 0.0, saturation: 1.0 }
+    }
+}
+
+impl Options {
+    /// Develops pictures the way a project wants it. Only under a roof: views
+    /// from above are for working.
+    pub fn developed(mut self, l: &Lighting) -> Self {
+        if self.roof {
+            self.exposure += l.exposure as f32;
+            self.look = Look {
+                contrast: l.contrast as f32,
+                highlights: l.highlights as f32,
+                warmth: l.warmth as f32,
+                saturation: l.saturation as f32,
+            };
+        }
+        self
     }
 }
 
@@ -581,7 +616,7 @@ impl Renderer {
             }
         }
         let output = &targets.output.view;
-        self.develop.run(queue, &mut encoder, &targets.develop, output, o.exposure);
+        self.develop.run(queue, &mut encoder, &targets.develop, output, o);
         let frame = targets.output.finish(&self.gpu, encoder)?;
         if shadowed.is_some() {
             self.shadowed = shadowed;
@@ -762,7 +797,7 @@ fn depth_attachment(
     }
 }
 
-/// Light outside for a height of the sun from -1 to 1.
+/// Light outside, which depends on the height of the sun.
 pub(crate) struct Daylight {
     /// How much light the sky gives, from 0 at night to 1.
     pub day: f32,
@@ -771,14 +806,16 @@ pub(crate) struct Daylight {
 
 /// The lower the sun, the weaker and redder it gets; below the horizon the sky
 /// only keeps a trace of light.
-pub(crate) fn daylight(height: f32) -> Daylight {
+pub(crate) fn daylight(scene: &Scene) -> Daylight {
+    let height = scene.sun_direction().y;
     let day = smoothstep(-0.12, 0.25, height);
     let warm = smoothstep(0.0, 0.5, height);
     Daylight {
         day,
         sun_color: Vec3::new(1.0, 0.72 + 0.22 * warm, 0.45 + 0.42 * warm)
             * 3.6
-            * smoothstep(-0.02, 0.2, height),
+            * smoothstep(-0.02, 0.2, height)
+            * scene.lighting.sunlight as f32,
     }
 }
 
@@ -788,11 +825,11 @@ fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, o: &Options) -> Glob
     let up = if sun.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
     let shadow = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.0, 4.0 * radius)
         * Mat4::look_at_rh(center + sun * 2.0 * radius, center, up);
-    let Daylight { day, sun_color } = daylight(sun.y);
+    let Daylight { day, sun_color } = daylight(scene);
     // Indoors, light has bounced off walls and floor and lost the blue of the sky.
     let level = 0.04 + 0.96 * day;
     // At night there is always enough light to see what one is doing.
-    let (above, below) = if scene.sun.lamps_are_on() {
+    let (above, below) = if scene.sun.is_low() {
         let glow = Vec3::new(0.34, 0.32, 0.31);
         (glow * 0.9 + 0.1 * level, glow + 0.1 * level)
     } else if o.roof {
@@ -800,6 +837,7 @@ fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, o: &Options) -> Glob
     } else {
         (Vec3::new(0.70, 0.73, 0.77) * level, Vec3::new(0.50, 0.48, 0.46) * level)
     };
+    let sky = scene.lighting.skylight as f32;
     Globals {
         view_proj,
         inverse: view_proj.inverse(),
@@ -807,10 +845,10 @@ fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, o: &Options) -> Glob
         eye: camera.eye.extend(1.0),
         sun: sun.extend(2.0 * radius / SHADOW_SIZE as f32),
         sun_color: sun_color.extend(outside::glare(scene)),
-        photo: Vec4::X * outside::brightness(day),
+        photo: Vec4::X * outside::brightness(scene, day),
         backdrop: Vec3::from(o.backdrop).extend(o.sky as u32 as f32),
-        above: above.extend(0.0),
-        below: below.extend(0.0),
+        above: (above * sky).extend(0.0),
+        below: (below * sky).extend(0.0),
         lines: Vec4::ZERO,
     }
 }

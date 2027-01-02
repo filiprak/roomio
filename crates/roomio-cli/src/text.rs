@@ -1,6 +1,7 @@
 //! Plain text output.
 
-use roomio_core::{Id, Material, Model, OpeningKind, Report, UnitSystem};
+use roomio_core::geom::tidy;
+use roomio_core::{Id, Lighting, Material, Model, OpeningKind, Report, UnitSystem};
 use roomio_store::Entry;
 use roomio_store::{Settings, Theme};
 use std::collections::BTreeMap;
@@ -147,4 +148,23 @@ pub fn history(entries: &[Entry]) -> String {
             format!("{mark} {:>5}  {:<12} {}{name}\n", e.id, age, e.label)
         })
         .collect()
+}
+
+pub fn lighting(l: &Lighting) -> String {
+    let percent = |v: f64| format!("{}%", tidy(v * 100.0));
+    let look = l.look().map_or("own".into(), |l| format!("{l:?}").to_lowercase());
+    let rows = [
+        ("look", look),
+        ("lamps", format!("{:?}", l.lamps).to_lowercase()),
+        ("lamplight", percent(l.lamplight)),
+        ("sunlight", percent(l.sunlight)),
+        ("skylight", percent(l.skylight)),
+        ("view", percent(l.view)),
+        ("exposure", format!("{} stops", tidy(l.exposure))),
+        ("contrast", percent(l.contrast)),
+        ("highlights", percent(l.highlights)),
+        ("warmth", percent(l.warmth)),
+        ("saturation", percent(l.saturation)),
+    ];
+    rows.map(|(name, value)| format!("{name:<10}  {value}")).join("\n")
 }

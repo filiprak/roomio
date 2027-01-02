@@ -9,6 +9,8 @@ use wgpu::util::DeviceExt;
 
 const BRIGHTEST: f32 = 16.0;
 const CURVE: f32 = 2.6;
+/// As good as no light, but the view from a window can still be seen by it.
+const MIN_SKY: f64 = 1e-3;
 
 fn photo(place: Surroundings, time: Time) -> &'static [u8] {
     macro_rules! photo {
@@ -38,14 +40,24 @@ fn photo(place: Surroundings, time: Time) -> &'static [u8] {
 }
 
 /// How bright the photo is, for the light in the sky from 0 to 1.
-pub(crate) fn brightness(day: f32) -> f32 {
-    0.07 + 0.68 * day
+pub(crate) fn brightness(scene: &Scene, day: f32) -> f32 {
+    (0.07 + 0.68 * day) * scene.lighting.skylight.max(MIN_SKY) as f32
+}
+
+/// How strong lamps are if they were dimmed on purpose while it is dark. Pictures
+/// make up for it. By day, lamps are not what makes a room bright.
+pub(crate) fn dimmed(scene: &Scene) -> f32 {
+    let strength = if scene.sun.is_low() { scene.lighting.lamplight } else { 1.0 };
+    strength.clamp(0.05, 1.0) as f32
 }
 
 /// How bright to show the view from a window. By day it is dimmed: eyes adapt to
 /// it, while in a picture it would only be white.
+/// Compared to how much it lights.
 pub(crate) fn glare(scene: &Scene) -> f32 {
-    if scene.sun.lamps_are_on() { 1.0 } else { 0.2 }
+    let l = &scene.lighting;
+    let seen = if scene.sun.is_low() { dimmed(scene) } else { 0.2 };
+    seen * (l.view / l.skylight.max(MIN_SKY)) as f32
 }
 
 /// The photo with more and more blurred copies.

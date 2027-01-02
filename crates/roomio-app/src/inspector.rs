@@ -14,11 +14,95 @@ use gpui_component::{
     notification::Notification,
     tooltip::Tooltip,
 };
-use roomio_core::{Command, Id, Material, Model, OpeningKind, Surroundings, Time, UnitSystem};
+use roomio_core::{
+    Command, Id, Lamps, Lighting, Look, Material, Model, OpeningKind, Surroundings, Time,
+    UnitSystem,
+};
 use roomio_ui::{Section, Segmented, button, chrome, field, hint, input, palette, space};
 use std::{rc::Rc, sync::Arc};
 
 type Pick = Rc<dyn Fn(&str, &mut App)>;
+
+/// A number of the [`Lighting`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Dial {
+    Lamplight,
+    Sunlight,
+    Skylight,
+    View,
+    Exposure,
+    Contrast,
+    Highlights,
+    Warmth,
+    Saturation,
+}
+
+impl Dial {
+    const ALL: [(Self, &str); 9] = [
+        (Self::Lamplight, "Lamps"),
+        (Self::Sunlight, "Sun"),
+        (Self::Skylight, "Sky"),
+        (Self::View, "View outside"),
+        (Self::Exposure, "Exposure"),
+        (Self::Contrast, "Contrast"),
+        (Self::Highlights, "Highlights"),
+        (Self::Warmth, "Warmth"),
+        (Self::Saturation, "Saturation"),
+    ];
+
+    fn show(self, l: &Lighting) -> String {
+        let percent = |v: f64| format!("{}%", roomio_core::geom::tidy(v * 100.0));
+        match self {
+            Self::Exposure => format!("{} stops", roomio_core::geom::tidy(l.exposure)),
+            Self::Lamplight => percent(l.lamplight),
+            Self::Sunlight => percent(l.sunlight),
+            Self::Skylight => percent(l.skylight),
+            Self::View => percent(l.view),
+            Self::Contrast => percent(l.contrast),
+            Self::Highlights => percent(l.highlights),
+            Self::Warmth => percent(l.warmth),
+            Self::Saturation => percent(l.saturation),
+        }
+    }
+
+    fn command(self, text: &str) -> Result<Command, String> {
+        let number = text.trim().trim_end_matches(['%', '°']).trim_end_matches("stops").trim();
+        let number: f64 =
+            number.replace(',', ".").parse().map_err(|_| format!("'{text}' is not a number"))?;
+        let set = |dial, v| (self == dial).then_some(v);
+        let part = |dial| set(dial, number / 100.0);
+        Ok(Command::SetLighting {
+            look: None,
+            lamps: None,
+            exposure: set(Self::Exposure, number),
+            lamplight: part(Self::Lamplight),
+            sunlight: part(Self::Sunlight),
+            skylight: part(Self::Skylight),
+            view: part(Self::View),
+            contrast: part(Self::Contrast),
+            highlights: part(Self::Highlights),
+            warmth: part(Self::Warmth),
+            saturation: part(Self::Saturation),
+        })
+    }
+}
+
+/// Changes the look or when lamps are on.
+fn set_lighting(look: Option<Look>, lamps: Option<Lamps>) -> Command {
+    Command::SetLighting {
+        look,
+        lamps,
+        lamplight: None,
+        sunlight: None,
+        skylight: None,
+        view: None,
+        exposure: None,
+        contrast: None,
+        highlights: None,
+        warmth: None,
+        saturation: None,
+    }
+}
 
 /// What a text field edits.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,6 +112,7 @@ pub enum Prop {
     CeilingHeight,
     SunAzimuth,
     SunAltitude,
+    Light(Dial),
     RoomName,
     RoomWidth,
     RoomDepth,
@@ -81,13 +166,16 @@ impl Workspace {
             return Vec::new();
         }
         let Some(id) = e.selected() else {
-            return vec![
+            let mut list = vec![
                 (Prop::ProjectName, project.name.clone()),
                 (Prop::FloorName, floor.name.clone()),
                 (Prop::CeilingHeight, u.length(floor.height)),
                 (Prop::SunAzimuth, degrees(project.sun.azimuth)),
                 (Prop::SunAltitude, degrees(project.sun.altitude)),
             ];
+            let dials = Dial::ALL.iter().map(|(d, _)| (Prop::Light(*d), d.show(&project.lighting)));
+            list.extend(dials);
+            return list;
         };
         if let Some(w) = floor.wall(id) {
             vec![
@@ -246,6 +334,7 @@ impl Workspace {
             Prop::CeilingHeight => Command::UpdateFloor { id, name: None, height: length()? },
             Prop::SunAzimuth => Command::SetSun { azimuth: degrees()?, altitude: None },
             Prop::SunAltitude => Command::SetSun { azimuth: None, altitude: degrees()? },
+            Prop::Light(dial) => dial.command(text)?,
             Prop::RoomName => Command::UpdateRoom {
                 id,
                 name: name(),
@@ -363,10 +452,11 @@ impl Workspace {
                     .child(self.row("Height", Prop::SunAltitude, cx))
                     .child(hint(
                         "Direction 0° is the top of the plan, 90° the right. \
-                         Lamps are on when the sun is low: place some from Furniture.",
+                         Place lamps from Furniture.",
                         cx,
                     )),
             )
+            .child(self.lighting_section(cx))
             .child(Section::new("Outside walls").child(self.swatches(
                 "facade",
                 Some(&project.facade),
@@ -374,6 +464,37 @@ impl Workspace {
                 cx,
             )))
             .child(self.materials_section(cx))
+    }
+
+    fn lighting_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let lighting = self.editor.project().lighting;
+        // None is marked once something was changed.
+        let now = lighting.look().map_or(Look::ALL.len(), |l| l as usize);
+        let this = cx.entity();
+        let look = Segmented::new("look", ["Natural", "Studio"], now).fill().on_select(
+            move |i, window, cx| {
+                this.update(cx, |w, cx| {
+                    w.run(set_lighting(Some(Look::ALL[i]), None), cx);
+                    w.report(window, cx);
+                });
+            },
+        );
+        let this = cx.entity();
+        let lamps = Segmented::new("lamps", ["When dark", "On", "Off"], lighting.lamps as usize)
+            .fill()
+            .on_select(move |i, window, cx| {
+                this.update(cx, |w, cx| {
+                    w.run(set_lighting(None, Some(Lamps::ALL[i])), cx);
+                    w.report(window, cx);
+                });
+            });
+        Section::new("Lighting")
+            .child(look)
+            .child(hint("Natural is what one would see, Studio like in a magazine.", cx))
+            .child(field("Lamps are on", div(), cx))
+            .child(lamps)
+            .children(Dial::ALL.map(|(dial, name)| self.row(name, Prop::Light(dial), cx)))
+            .child(hint("Exposure and the rows below it only count while walking.", cx))
     }
 
     fn room_panel(&self, id: Id, cx: &mut Context<Self>) -> AnyElement {

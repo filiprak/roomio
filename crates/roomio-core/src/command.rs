@@ -31,6 +31,39 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         altitude: Option<f64>,
     },
+    /// Balances the light and how pictures of it look. Strengths are factors,
+    /// from 0 to 10.
+    SetLighting {
+        /// Sets everything; the other fields then change it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look: Option<Look>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lamps: Option<Lamps>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lamplight: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sunlight: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skylight: Option<f64>,
+        /// Brightness of the view from a window.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<f64>,
+        /// Photographic stops, from -5 to 5.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exposure: Option<f64>,
+        /// From 0 to 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contrast: Option<f64>,
+        /// How much bright things are held back, from 0 to 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        highlights: Option<f64>,
+        /// From -1, bluish, to 1, yellowish.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warmth: Option<f64>,
+        /// From 0, black and white, to 2.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saturation: Option<f64>,
+    },
     /// What is outside the windows.
     SetSurroundings {
         surroundings: Surroundings,
@@ -286,6 +319,7 @@ impl Command {
         match self {
             Self::SetProject { .. } => "Change project settings",
             Self::SetSun { .. } => "Move the sun",
+            Self::SetLighting { .. } => "Change lighting",
             Self::SetSurroundings { .. } => "Change surroundings",
             Self::AddFloor { .. } => "Add floor",
             Self::UpdateFloor { .. } => "Change floor",
@@ -351,6 +385,36 @@ impl Project {
                 }
                 if let Some(a) = altitude {
                     self.sun.altitude = within(a, -90.0, 90.0, "sun altitude")?;
+                }
+            }
+            SetLighting {
+                look,
+                lamps,
+                lamplight,
+                sunlight,
+                skylight,
+                view,
+                exposure,
+                contrast,
+                highlights,
+                warmth,
+                saturation,
+            } => {
+                let l = &mut self.lighting;
+                set(l, look.map(Look::lighting));
+                set(&mut l.lamps, lamps);
+                for (now, new, low, high, what) in [
+                    (&mut l.lamplight, lamplight, 0.0, 10.0, "lamplight"),
+                    (&mut l.sunlight, sunlight, 0.0, 10.0, "sunlight"),
+                    (&mut l.skylight, skylight, 0.0, 10.0, "skylight"),
+                    (&mut l.view, view, 0.0, 10.0, "view"),
+                    (&mut l.exposure, exposure, -5.0, 5.0, "exposure"),
+                    (&mut l.contrast, contrast, 0.0, 1.0, "contrast"),
+                    (&mut l.highlights, highlights, 0.0, 1.0, "highlights"),
+                    (&mut l.warmth, warmth, -1.0, 1.0, "warmth"),
+                    (&mut l.saturation, saturation, 0.0, 2.0, "saturation"),
+                ] {
+                    set(now, new.map(|v| within(v, low, high, what)).transpose()?);
                 }
             }
             SetSurroundings { surroundings } => self.surroundings = surroundings,
@@ -1474,5 +1538,29 @@ mod tests {
         let p = home();
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+    }
+
+    #[test]
+    fn lighting_starts_from_a_look() {
+        let mut p = Project::new("Test");
+        let mut run = |json: &str| {
+            let done = p.apply(&[serde_json::from_str(json).unwrap()]).map(|_| p.lighting);
+            done.map_err(|e| e.to_string())
+        };
+        let studio = run(r#"{"op": "set_lighting", "look": "studio"}"#).unwrap();
+        assert_eq!(studio.look(), Some(Look::Studio));
+        let own = run(r#"{"op": "set_lighting", "contrast": 0.5}"#).unwrap();
+        assert_eq!(own, Lighting { contrast: 0.5, ..studio });
+        assert_eq!(own.look(), None);
+        let bad = run(r#"{"op": "set_lighting", "look": "natural", "warmth": 2}"#);
+        assert!(bad.unwrap_err().contains("warmth"));
+        assert_eq!(p.lighting, own);
+    }
+
+    #[test]
+    fn projects_from_before_there_was_lighting_get_the_natural_one() {
+        let mut json = serde_json::to_value(home()).unwrap();
+        json.as_object_mut().unwrap().remove("lighting").unwrap();
+        assert_eq!(serde_json::from_value::<Project>(json).unwrap().lighting, Lighting::default());
     }
 }

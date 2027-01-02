@@ -37,6 +37,16 @@ roomio render home.roomio kitchen.png --room Kitchen --realistic
 roomio --help
 ```
 
+## Lighting
+
+```sh
+roomio lighting home.roomio --look studio                  # soft daylight, lamps on, deep shadows
+roomio lighting home.roomio --lamplight 20 --exposure -0.3 # change it
+roomio lighting home.roomio                                # show all values
+```
+
+The same is in the app under *Lighting*, when nothing is selected.
+
 ## Your own furniture
 
 ```sh

@@ -173,11 +173,11 @@ impl Progress {
 /// A scene and the picture to work on, without a camera.
 fn plain_view(model: &GpuModel, texel: f32, size: [u32; 4]) -> View {
     let sun = model.scene.sun_direction();
-    let Daylight { day, sun_color } = daylight(sun.y);
+    let Daylight { day, sun_color } = daylight(&model.scene);
     View {
         sun: sun.extend(0.0),
         sun_color: sun_color.extend(outside::glare(&model.scene)),
-        photo: Vec4::new(outside::brightness(day), texel, 0.0, 0.0),
+        photo: Vec4::new(outside::brightness(&model.scene, day), texel, 0.0, 0.0),
         sun_map: model.scene.center().extend(model.scene.radius() * 1.05),
         size,
         counts: [model.windows, model.scene.lamps.len() as u32, 0, 0],
@@ -341,9 +341,10 @@ impl Tracer {
         time: Duration,
     ) -> Result<u32> {
         self.load(scene, o.roof)?;
-        // Brighter or darker, it is the same light.
+        // However it is developed, it is the same light.
         let same = |(c, before): &(Camera, Options)| {
-            c == camera && *before == Options { exposure: before.exposure, ..o.clone() }
+            c == camera
+                && *before == Options { exposure: before.exposure, look: before.look, ..o.clone() }
         };
         let subject = (*camera, o.clone());
         if self.subject.as_ref().is_some_and(same) {
@@ -386,7 +387,8 @@ impl Tracer {
             ..plain_view(model, texel, [Meter::SIZE, Meter::SIZE, 0, 0])
         };
         self.gpu.queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&view));
-        self.meter.read(&self.gpu, &model.bind, cache).map(Some)
+        let dimmed = outside::dimmed(&model.scene);
+        self.meter.read(&self.gpu, &model.bind, cache, dimmed).map(Some)
     }
 
     /// Adds samples to every pixel of the view.
@@ -487,7 +489,7 @@ impl Tracer {
             pass.dispatch_workgroups(x, y, 1);
         }
         let output = &targets.output.view;
-        self.develop.run(&self.gpu.queue, &mut encoder, &targets.develop, output, o.exposure);
+        self.develop.run(&self.gpu.queue, &mut encoder, &targets.develop, output, o);
         targets.output.finish(&self.gpu, encoder)
     }
 

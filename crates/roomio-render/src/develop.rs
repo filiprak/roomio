@@ -1,6 +1,6 @@
 //! Turns measured light into a picture, for both renderers.
 
-use crate::OUTPUT_FORMAT;
+use crate::{OUTPUT_FORMAT, Options};
 use glam::Vec4;
 
 pub(crate) struct Develop {
@@ -76,7 +76,7 @@ impl Develop {
         });
         let settings = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("exposure"),
-            size: 16,
+            size: size_of::<[Vec4; 2]>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -103,9 +103,13 @@ impl Develop {
         encoder: &mut wgpu::CommandEncoder,
         bind: &wgpu::BindGroup,
         output: &wgpu::TextureView,
-        stops: f32,
+        o: &Options,
     ) {
-        let settings = Vec4::X * stops.exp2();
+        let look = &o.look;
+        let settings = [
+            Vec4::new(o.exposure.exp2(), look.contrast, look.warmth, look.saturation),
+            Vec4::X * look.highlights,
+        ];
         queue.write_buffer(&self.settings, 0, bytemuck::bytes_of(&settings));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("develop"),

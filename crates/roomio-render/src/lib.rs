@@ -17,5 +17,5 @@ mod unwrap;
 pub use baker::Lightmap;
 pub use camera::{Camera, Orbit};
 pub use gpu::{Frame, Gpu, OUTPUT_FORMAT, Target};
-pub use renderer::{Options, Renderer};
+pub use renderer::{Look, Options, Renderer};
 pub use tracer::Tracer;

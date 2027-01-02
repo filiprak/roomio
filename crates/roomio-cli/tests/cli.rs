@@ -269,6 +269,35 @@ fn lamps_light_rooms_at_night() {
 }
 
 #[test]
+fn lighting_changes_light_and_pictures() {
+    let home = Home::new(&[]);
+    home.ok(&["room", "add", "@", "--size", "4m,3m", "--name", "Den"]);
+    home.ok(&["item", "add", "@", "floor-lamp", "--at", "1m,1m"]);
+    let out = home.file.with_extension("png");
+    let look = || {
+        let view = ["render", "@", out.to_str().unwrap(), "--size", "160x100", "--room", "den"];
+        home.ok(&view);
+        image::open(&out).unwrap().into_rgb8()
+    };
+    let sum = |i: &image::RgbImage, c: usize| i.pixels().map(|p| p.0[c] as u64).sum::<u64>();
+    let natural = look();
+    home.ok(&["lighting", "@", "--lamps", "on"]);
+    assert!(sum(&look(), 1) > sum(&natural, 1), "lamps are on by day");
+    home.ok(&["lighting", "@", "--look", "natural", "--exposure", "-1"]);
+    assert!(sum(&look(), 1) < sum(&natural, 1));
+    home.ok(&["lighting", "@", "--look", "natural", "--saturation", "0"]);
+    assert!(look().pixels().all(|p| p.0.iter().all(|c| c.abs_diff(p.0[0]) < 2)), "no colours");
+    home.ok(&["lighting", "@", "--look", "natural", "--warmth", "50"]);
+    let warm = look();
+    assert!(sum(&warm, 0) * sum(&natural, 2) > sum(&natural, 0) * sum(&warm, 2));
+    home.ok(&["lighting", "@", "--look", "natural"]);
+    assert_eq!(look(), natural);
+    home.ok(&["lighting", "@", "--look", "studio"]);
+    assert_eq!(home.ok(&["lighting", "@"])["lamps"], "on");
+    assert!(home.fails(&["lighting", "@", "--contrast", "300"]).contains("contrast"));
+}
+
+#[test]
 fn looks_at_a_room_from_any_height() {
     let home = Home::new(&[]);
     home.ok(&["room", "add", "@", "--size", "4m,3m", "--name", "Den"]);

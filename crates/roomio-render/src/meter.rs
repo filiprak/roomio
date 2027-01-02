@@ -53,8 +53,15 @@ impl Meter {
         }
     }
 
-    /// Looks around in a model and returns photographic stops.
-    pub fn read(&self, gpu: &Gpu, model: &wgpu::BindGroup, cache: &wgpu::BindGroup) -> Result<f32> {
+    /// Looks around in a model and returns photographic stops. `dimmed` is how
+    /// strong light is that was dimmed on purpose, which makes no room dark.
+    pub fn read(
+        &self,
+        gpu: &Gpu,
+        model: &wgpu::BindGroup,
+        cache: &wgpu::BindGroup,
+        dimmed: f32,
+    ) -> Result<f32> {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -72,7 +79,8 @@ impl Meter {
         });
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         rx.recv().context("graphics device stopped responding")??;
-        let stops = stops(bytemuck::cast_slice(&self.copy.get_mapped_range(..)?));
+        let stops =
+            stops(bytemuck::cast_slice(&self.copy.get_mapped_range(..)?), BRIGHTEST / dimmed);
         self.copy.unmap();
         Ok(stops)
     }
@@ -80,7 +88,7 @@ impl Meter {
 
 /// Stops that make light from all around neither too dark nor too bright. Only
 /// counts where w is 1.
-fn stops(light: &[[f32; 4]]) -> f32 {
+fn stops(light: &[[f32; 4]], brightest: f32) -> f32 {
     let size = Meter::SIZE as usize;
     let mut blocks = vec![(0.0, 0.0); (size / BLOCK).pow(2)];
     for (i, [r, g, b, there]) in light.iter().enumerate() {
@@ -97,7 +105,7 @@ fn stops(light: &[[f32; 4]]) -> f32 {
     if count == 0.0 {
         return 0.0;
     }
-    (MIDDLE / (sum / count).exp()).clamp(DARKEST, BRIGHTEST).log2()
+    (MIDDLE / (sum / count).exp()).clamp(DARKEST, brightest).log2()
 }
 
 #[cfg(test)]
@@ -107,6 +115,7 @@ mod tests {
     #[test]
     fn bright_rooms_get_less_exposure_and_windows_do_not_count() {
         let all = (Meter::SIZE * Meter::SIZE) as usize;
+        let stops = |light: &[[f32; 4]]| stops(light, BRIGHTEST);
         let even = |b: f32| vec![[b, b, b, 1.0]; all];
         assert!(stops(&even(MIDDLE)).abs() < 1e-3);
         assert!((stops(&even(MIDDLE / 2.0)) - 1.0).abs() < 1e-3);

@@ -240,10 +240,11 @@ impl Workspace {
                 backdrop: backdrop(palette(cx).paper),
                 // Inside, one wants to see the home as it is.
                 highlight: if walking { Vec::new() } else { self.editor.selection().to_vec() },
-                exposure: 0.0,
                 outlines: if self.settings.outlines { OUTLINE * scale } else { 0.0 },
                 lit: self.settings.realistic,
-            },
+                ..Default::default()
+            }
+            .developed(&project.lighting),
             light_resolution: self.settings.light_resolution,
         };
         if self.viewport.asked.as_ref() != Some(&job)

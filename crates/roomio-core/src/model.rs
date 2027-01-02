@@ -23,6 +23,8 @@ pub struct Project {
     pub materials: Vec<Material>,
     #[serde(default)]
     pub sun: Sun,
+    #[serde(default)]
+    pub lighting: Lighting,
     /// What is outside the windows.
     #[serde(default)]
     pub surroundings: Surroundings,
@@ -272,18 +274,119 @@ impl Default for Sun {
 }
 
 impl Sun {
-    /// Lamps are on while the sun is lower than this.
-    const LAMPS: f64 = 8.0;
+    /// It gets dark when the sun is lower than this.
+    const LOW: f64 = 8.0;
 
-    pub fn lamps_are_on(&self) -> bool {
-        self.altitude < Self::LAMPS
+    pub fn is_low(&self) -> bool {
+        self.altitude < Self::LOW
     }
 
     pub fn time(&self) -> Time {
         match self.altitude {
-            a if a >= Self::LAMPS => Time::Day,
+            a if a >= Self::LOW => Time::Day,
             a if a > -6.0 => Time::Evening,
             _ => Time::Night,
+        }
+    }
+}
+
+/// How light is balanced and pictures are developed, like a photographer does.
+/// The strengths are factors, 1 is as in nature.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lighting {
+    pub lamps: Lamps,
+    /// Strength of all lamps.
+    pub lamplight: f64,
+    /// Strength of light straight from the sun.
+    pub sunlight: f64,
+    /// Strength of light from the rest of the sky.
+    pub skylight: f64,
+    /// How bright the view from a window looks. Lights nothing.
+    pub view: f64,
+    /// Photographic stops brighter or darker than eyes would see it.
+    pub exposure: f64,
+    /// From 0 to 1: how much darker dark things get, and brighter bright ones.
+    pub contrast: f64,
+    /// From 0 to 1: how much bright things are held back, so that white walls
+    /// keep their shades.
+    pub highlights: f64,
+    /// From -1, bluish, to 1, yellowish.
+    pub warmth: f64,
+    /// How strong colours are; 0 is black and white.
+    pub saturation: f64,
+}
+
+impl Default for Lighting {
+    /// Chosen by eye to suit dark and white rooms, by day and at night.
+    fn default() -> Self {
+        Self {
+            lamps: Lamps::Auto,
+            lamplight: 1.0,
+            sunlight: 0.7,
+            skylight: 1.0,
+            view: 1.5,
+            exposure: 0.2,
+            contrast: 0.15,
+            highlights: 0.5,
+            warmth: -0.05,
+            saturation: 0.9,
+        }
+    }
+}
+
+impl Lighting {
+    /// The look this is, unless something was changed since it was chosen.
+    pub fn look(&self) -> Option<Look> {
+        Look::ALL.into_iter().find(|l| l.lighting() == *self)
+    }
+}
+
+/// When lamps are on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Lamps {
+    /// While the sun is low.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Lamps {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::On, Self::Off];
+}
+
+/// Lightings to start from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Look {
+    /// As one would see it.
+    Natural,
+    /// Like in a magazine: soft daylight, all lamps on, deep shadows.
+    Studio,
+}
+
+impl Look {
+    pub const ALL: [Self; 2] = [Self::Natural, Self::Studio];
+
+    pub fn lighting(self) -> Lighting {
+        match self {
+            Self::Natural => Lighting::default(),
+            // Lamps next to daylight, as a camera sees them, would be too faint or
+            // drown it if either was much stronger.
+            Self::Studio => Lighting {
+                lamps: Lamps::On,
+                lamplight: 0.12,
+                sunlight: 0.2,
+                skylight: 1.0,
+                view: 4.0,
+                exposure: -0.55,
+                contrast: 0.1,
+                highlights: 1.0,
+                warmth: -0.1,
+                saturation: 0.75,
+            },
         }
     }
 }
@@ -351,6 +454,7 @@ impl Project {
             models: Vec::new(),
             materials: Vec::new(),
             sun: Sun::default(),
+            lighting: Lighting::default(),
             surroundings: Surroundings::default(),
             facade: default_facade(),
             next_id: 2,
@@ -379,6 +483,14 @@ impl Project {
 
     pub fn material(&self, key: &str) -> Option<&Material> {
         self.materials.iter().chain(crate::catalog::materials()).find(|m| m.key == key)
+    }
+
+    pub fn lamps_are_on(&self) -> bool {
+        match self.lighting.lamps {
+            Lamps::Auto => self.sun.is_low(),
+            Lamps::On => true,
+            Lamps::Off => false,
+        }
     }
 
     /// Whether an item hangs from the ceiling.
@@ -469,7 +581,18 @@ mod tests {
         for time in Time::ALL {
             let sun = Sun { altitude: time.altitude(), ..Sun::default() };
             assert_eq!(sun.time(), time);
-            assert_eq!(sun.lamps_are_on(), time != Time::Day);
+            assert_eq!(sun.is_low(), time != Time::Day);
         }
+    }
+
+    #[test]
+    fn lamps_can_be_on_by_day() {
+        let mut project = Project::new("Test");
+        assert!(!project.lamps_are_on());
+        project.lighting.lamps = Lamps::On;
+        assert!(project.lamps_are_on());
+        project.sun.altitude = Time::Night.altitude();
+        project.lighting.lamps = Lamps::Off;
+        assert!(!project.lamps_are_on());
     }
 }

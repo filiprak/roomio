@@ -4,8 +4,15 @@
 // part is developed on its own before they are mixed, or the bright one would
 // outshine the other however little there is of it, and edges look like stairs.
 
-// x: brightness
-@group(0) @binding(1) var<uniform> settings: vec4f;
+struct Settings {
+    brightness: f32,
+    contrast: f32,
+    warmth: f32,
+    saturation: f32,
+    highlights: f32,
+}
+
+@group(0) @binding(1) var<uniform> settings: Settings;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -29,8 +36,25 @@ fn neutral(c: vec3f) -> vec3f {
     return mix(color, vec3f(new_peak), gray);
 }
 
+/// Brightness that contrast leaves as it is. Between that of walls and wood.
+const PIVOT: f32 = 0.35;
+
+/// Changes brightness and colours apart from each other, so that contrast does
+/// not make colours gaudy.
+fn look(c: vec3f) -> vec3f {
+    let weights = vec3f(0.2126, 0.7152, 0.0722);
+    let tint = exp2(settings.warmth * vec3f(0.5, 0.0, -0.9));
+    let tinted = c * tint / dot(tint, weights);
+    let bright = max(dot(tinted, weights), 1e-5);
+    let steep = PIVOT * pow(bright / PIVOT, 1.0 + settings.contrast);
+    // Nears 1 / highlights, and leaves dark things as they are.
+    let held = settings.highlights * steep;
+    let wanted = steep / sqrt(1.0 + held * held);
+    return max(mix(vec3f(bright), tinted, settings.saturation), vec3f(0.0)) * wanted / bright;
+}
+
 /// Alpha says how much a pixel glows because it is selected.
 fn develop(c: vec4f) -> vec3f {
     let glow = vec3f(1.0, 0.56, 0.02) * c.a;
-    return neutral(max(c.rgb * settings.x + glow, vec3f(0.0)));
+    return neutral(max(look(c.rgb * settings.brightness) + glow, vec3f(0.0)));
 }

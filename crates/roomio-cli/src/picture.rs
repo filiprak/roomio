@@ -89,7 +89,8 @@ pub fn render(action: Action) -> Result<Output> {
         // As wide in proportion to a large picture as to a small one.
         outlines: if outlines { (height as f32 / 600.0).max(1.25) } else { 0.0 },
         ..Default::default()
-    };
+    }
+    .developed(&project.lighting);
     let gpu = Gpu::new()?;
     let device = gpu.name.clone();
     let start = Instant::now();
@@ -98,7 +99,7 @@ pub fn render(action: Action) -> Result<Output> {
         tracer.bake(&scene, options.roof, samples, Duration::MAX)?;
         let mut renderer = Renderer::on(gpu)?;
         renderer.set_light(tracer.lightmap()?.context("there is no light")?);
-        let exposure = exposure + tracer.meter(camera.eye)?.unwrap_or(0.0);
+        let exposure = options.exposure + tracer.meter(camera.eye)?.unwrap_or(0.0);
         renderer.render(&scene, &camera, &Options { lit: true, exposure, ..options })?
     } else if realistic {
         let (scene, mut tracer) = (Arc::new(scene), Tracer::on(gpu));
@@ -108,7 +109,7 @@ pub fn render(action: Action) -> Result<Output> {
             tracer.bake(&scene, options.roof, BAKED, Duration::MAX)?;
             tracer.lightmap()?;
         }
-        let exposure = exposure + tracer.meter(camera.eye)?.unwrap_or(0.0);
+        let exposure = options.exposure + tracer.meter(camera.eye)?.unwrap_or(0.0);
         let options = Options { exposure, ..options };
         tracer.refine(&scene, &camera, &options, samples, Duration::MAX)?;
         tracer.picture()?

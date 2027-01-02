@@ -2,11 +2,13 @@
 //! to a directory to keep screenshots.
 use gpui::{
     KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, point, px, size,
+    Pixels, Point, ScrollDelta, ScrollEvent, point, px, size,
 };
 use image::RgbaImage;
 use roomio_app::workspace;
-use roomio_core::{Command, Item, Project, Surroundings, Time, UnitSystem, pt};
+use roomio_core::{
+    Command, Item, Lamps, Lighting, Look, Project, Surroundings, Time, UnitSystem, pt,
+};
 use roomio_io::{Up, import};
 use roomio_store::{Settings, SettingsFile, Shelf, Store, Theme};
 use roomio_ui::testing::Offscreen;
@@ -23,6 +25,10 @@ const OUTLINES_BUTTON: (f32, f32) = (850.0, 72.0);
 /// In the panel on the right.
 const GARDEN_BUTTON: (f32, f32) = (1095.0, 567.0);
 const NIGHT_BUTTON: (f32, f32) = (1225.0, 710.0);
+
+/// In the same panel, after scrolling.
+const STUDIO_BUTTON: (f32, f32) = (1204.0, 415.0);
+const LAMPS_OFF_BUTTON: (f32, f32) = (1225.0, 529.0);
 
 /// The lamp in the living room, and where to switch it off.
 const LAMP: (f32, f32) = (106.0, 368.0);
@@ -134,6 +140,11 @@ impl App {
     fn click(&mut self, x: f32, y: f32) {
         self.press(at(x, y));
         self.release(at(x, y));
+    }
+    fn scroll(&mut self, x: f32, y: f32, by: f32) {
+        let delta = ScrollDelta::Pixels(point(px(0.0), px(by)));
+        self.off.input(ScrollEvent { position: at(x, y), delta, ..Default::default() }).unwrap();
+        self.off.screenshot().unwrap();
     }
     fn control_click(&mut self, x: f32, y: f32) {
         let (button, position) = (MouseButton::Left, at(x, y));
@@ -351,6 +362,18 @@ fn time_and_surroundings_can_be_chosen() {
     app.click(960.0, 70.0);
     app.settle();
     app.shot("night");
+}
+
+#[test]
+fn lighting_can_be_chosen() {
+    let mut app = App::start(include_str!("../../../examples/apartment.json"));
+    app.scroll(1150.0, 600.0, -520.0);
+    app.shot("lighting");
+    app.click(STUDIO_BUTTON.0, STUDIO_BUTTON.1);
+    assert_eq!(app.saved().lighting.look(), Some(Look::Studio));
+    app.click(LAMPS_OFF_BUTTON.0, LAMPS_OFF_BUTTON.1);
+    assert_eq!(app.saved().lighting, Lighting { lamps: Lamps::Off, ..Look::Studio.lighting() });
+    app.shot("own");
 }
 
 #[test]

@@ -3,7 +3,9 @@
 use crate::{Library, Model3d, Surface};
 use glam::{Mat4, Quat, Vec3};
 use roomio_core::solid::{self, Mesh, Role};
-use roomio_core::{Floor, Id, Item, Layout, Material, Opening, Project, Pt, Sun, Surroundings};
+use roomio_core::{
+    Floor, Id, Item, Layout, Lighting, Material, Opening, Project, Pt, Sun, Surroundings,
+};
 use std::f32::consts::PI;
 use std::sync::Arc;
 
@@ -69,6 +71,8 @@ pub struct Gap {
 pub struct Scene {
     pub draws: Vec<Draw>,
     pub sun: Sun,
+    /// Lamps have their strength from it already.
+    pub lighting: Lighting,
     pub surroundings: Surroundings,
     /// Those that are on.
     pub lamps: Vec<Lamp>,
@@ -149,8 +153,8 @@ impl Scene {
                 let drop = (drop / 1000.0) as f32;
                 item_draws(item, floor.id, base, drop, model.as_deref(), replaced, &mut draws);
                 if let Some(lumens) = project.light(item) {
-                    let lumens = if project.sun.lamps_are_on() { lumens } else { 0.0 };
-                    lamps.extend(lamp(&mut draws[first..], lumens, &rooms));
+                    let on = if project.lamps_are_on() { project.lighting.lamplight } else { 0.0 };
+                    lamps.extend(lamp(&mut draws[first..], lumens * on, &rooms));
                 }
             }
             if Some(floor.id) == top {
@@ -167,7 +171,16 @@ impl Scene {
         if draws.is_empty() {
             (min, max) = (Vec3::ZERO, Vec3::ZERO);
         }
-        Self { draws, sun: project.sun, surroundings: project.surroundings, lamps, gaps, min, max }
+        Self {
+            draws,
+            sun: project.sun,
+            lighting: project.lighting,
+            surroundings: project.surroundings,
+            lamps,
+            gaps,
+            min,
+            max,
+        }
     }
 
     /// One model by itself, for its picture in the library.
@@ -186,6 +199,7 @@ impl Scene {
         Self {
             draws: draws.collect(),
             sun: Sun::default(),
+            lighting: Lighting::default(),
             surroundings: Surroundings::default(),
             lamps: Vec::new(),
             gaps: Vec::new(),

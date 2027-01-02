@@ -1,6 +1,6 @@
 //! Runs the 3D renderer on its own thread, so the interface never waits for it.
 
-use roomio_core::{Id, Project};
+use roomio_core::{Id, Lighting, Project};
 use roomio_io::{Library, Scene};
 use roomio_render::{Camera, Frame, Gpu, Options, Orbit, Renderer, Tracer};
 use roomio_store::{Shelf, Store};
@@ -149,7 +149,7 @@ impl Engine {
                         }
                     };
                     let scene = match &built {
-                        Some((p, f, scene)) if Arc::ptr_eq(p, &job.project) && *f == job.floor => {
+                        Some((p, f, scene)) if *f == job.floor && same_light(p, &job.project) => {
                             scene.clone()
                         }
                         _ => {
@@ -202,6 +202,26 @@ impl Engine {
         self.mailbox.0.lock().unwrap().job = Some(job);
         self.mailbox.1.notify_one();
     }
+}
+
+/// Whether projects have the same scene, which keeps its light. They may differ
+/// in how pictures of it are developed, see [`Options::developed`].
+fn same_light(a: &Arc<Project>, b: &Arc<Project>) -> bool {
+    if Arc::ptr_eq(a, b) {
+        return true;
+    }
+    let plain = |l: &Lighting| Lighting {
+        exposure: 0.0,
+        contrast: 0.0,
+        highlights: 0.0,
+        warmth: 0.0,
+        saturation: 1.0,
+        ..*l
+    };
+    // Most changes are not to the light, and cost no copy.
+    a.lighting != b.lighting
+        && plain(&a.lighting) == plain(&b.lighting)
+        && Project { lighting: b.lighting, ..Project::clone(a) } == **b
 }
 
 enum Task {
@@ -422,6 +442,22 @@ fn next((mailbox, bell): &(Mutex<Mailbox>, Condvar), pause: Option<Duration>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_changes_to_the_light_need_new_light() {
+        let old = Arc::new(Project::new("Test"));
+        let with = |change: &dyn Fn(&mut Project)| {
+            let mut new = Project::clone(&old);
+            change(&mut new);
+            same_light(&old, &Arc::new(new))
+        };
+        assert!(with(&|p| p.lighting.contrast = 0.7));
+        assert!(!with(&|p| p.lighting.sunlight = 0.1));
+        assert!(!with(&|p| {
+            p.lighting.contrast = 0.7;
+            p.sun.altitude = 3.0;
+        }));
+    }
 
     #[test]
     fn eyes_get_used_to_the_light_in_about_half_a_second() {

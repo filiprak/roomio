@@ -134,12 +134,53 @@ pub enum Action {
         /// Degrees clockwise from the top of the plan
         #[arg(long, allow_negative_numbers = true)]
         azimuth: Option<f64>,
-        /// Degrees above the horizon; lamps are on below 8
+        /// Degrees above the horizon; it is dark and lamps are on below 8
         #[arg(long, allow_negative_numbers = true)]
         altitude: Option<f64>,
         /// Time of the day, instead of an altitude
         #[arg(long, conflicts_with = "altitude")]
         time: Option<Time>,
+    },
+    /// Balance the light and how pictures of it look, like a photographer
+    ///
+    /// Strengths are in percent of natural light. Shows all values when nothing
+    /// is changed.
+    Lighting {
+        file: PathBuf,
+        /// Start from a look; the other options then change it
+        #[arg(long)]
+        look: Option<Look>,
+        /// When lamps are on
+        #[arg(long)]
+        lamps: Option<Lamps>,
+        /// Strength of all lamps, 0 to 1000
+        #[arg(long)]
+        lamplight: Option<f64>,
+        /// Strength of light straight from the sun, 0 to 1000; less is softer
+        #[arg(long)]
+        sunlight: Option<f64>,
+        /// Strength of light from the rest of the sky, 0 to 1000
+        #[arg(long)]
+        skylight: Option<f64>,
+        /// Brightness of the view from a window, 0 to 1000; lights nothing
+        #[arg(long)]
+        view: Option<f64>,
+        /// Photographic stops, -5 to 5
+        #[arg(long, allow_negative_numbers = true)]
+        exposure: Option<f64>,
+        /// Darker shadows and brighter lights, 0 to 100
+        #[arg(long)]
+        contrast: Option<f64>,
+        /// How much bright things are held back, 0 to 100, so that white walls
+        /// keep their shades
+        #[arg(long)]
+        highlights: Option<f64>,
+        /// From -100, bluish, to 100, yellowish
+        #[arg(long, allow_negative_numbers = true)]
+        warmth: Option<f64>,
+        /// Strength of colours, 0 to 200
+        #[arg(long)]
+        saturation: Option<f64>,
     },
     /// Choose what is outside the windows
     Surroundings { file: PathBuf, surroundings: Surroundings },
@@ -252,6 +293,22 @@ pub enum Time {
     Day,
     Evening,
     Night,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Look {
+    /// As one would see it
+    Natural,
+    /// Like in a magazine: soft daylight, all lamps on, deep shadows
+    Studio,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Lamps {
+    /// On while the sun is low
+    Auto,
+    On,
+    Off,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
